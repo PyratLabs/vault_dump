@@ -238,6 +238,30 @@ Use the paths that `inspect` shows, as often as you need:
     except for `sys/mounts`. The dump records the `--path` values, and `inspect`
     shows them as `Only`, so that it is not taken for a full backup.
 
+### Using pipes
+
+`--file=-` writes the dump to stdout, or reads it from stdin for `restore` and
+`inspect`. Logs go to stderr. For example with S3:
+
+```bash
+set -o pipefail
+./vault_dump dump --file=- --key=me.at.email.com.pub \
+    | aws s3 cp - "s3://my-backups/vault-$(date +%s).json.asc"
+```
+
+```bash
+aws s3 cp s3://my-backups/vault-1798042146.json.asc - \
+    | ./vault_dump inspect --file=- --key=me@email.com.asc
+```
+
+:warning: If the dump fails, the next command in the pipe still runs, with empty
+input, and can replace a good backup with an empty file:
+
+  - Use a new name for every backup, as above.
+  - Use `set -o pipefail`, so that your script sees that the dump failed.
+  - If the name has to stay the same, dump to a file first and copy it only if
+    that worked.
+
 ### Passphrases
 
 If a private key has a passphrase, `vault_dump` takes it from the first of these
@@ -248,8 +272,8 @@ that is used:
   2. `--passphrase-file`, e.g. for cron jobs. Make the file readable only by you
      (`chmod 600`). One line break at the end is ignored.
   3. The `VAULT_DUMP_PASSPHRASE` environment variable.
-  4. A prompt, if you are at a terminal. In a container this needs
-     `docker run -it`.
+  4. A prompt, if you are at a terminal, also with `--file=-`. In a container
+     this needs `docker run -it`.
 
 The first three are used for every key that needs a passphrase. The prompt asks
 for each key, so `--key` and `--sign-key` can have different ones.

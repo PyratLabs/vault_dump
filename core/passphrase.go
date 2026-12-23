@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -48,7 +49,18 @@ func passphrase(keyfile string) (string, error) {
 }
 
 func promptPassphrase(keyfile string) (string, error) {
-	fd := int(os.Stdin.Fd())
+	in := os.Stdin
+	if InFile == Stdio && !term.IsTerminal(int(in.Fd())) { // stdin is the dump
+		name := "/dev/tty"
+		if runtime.GOOS == "windows" {
+			name = "CONIN$"
+		}
+		if tty, err := os.OpenFile(name, os.O_RDWR, 0); err == nil {
+			defer tty.Close()
+			in = tty
+		}
+	}
+	fd := int(in.Fd())
 	if !term.IsTerminal(fd) { // e.g. cron: do not wait for an answer
 		return "", fmt.Errorf("no passphrase specified " +
 			"(--passphrase-file|VAULT_DUMP_PASSPHRASE|--passphrase) and no terminal to ask for it")
