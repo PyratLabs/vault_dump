@@ -60,36 +60,39 @@ To dump, you need to ensure you have the following:
     }
     ```
 
-Example dump command using multiple public keys:
+Example dump command using multiple public keys, one `--key` for each:
 
 ```bash
-$ ./vault_dump \
-    dump \
-    --file="$(date +%s).json.asc" \
-    --key=me.at.email.com.pub \  # This is one public key
-    --key=you.at.email.com.pub   # This is another public key
-```
-
-Example dump command using a private key (not recommended):
-
-```bash
-$ ./vault_dump \
-    dump \
-    --file="$(date +%s).json.asc" \
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe" \ # This can also be specified with VAULT_DUMP_PASSPHRASE environment variable
-    --key=me.at.email.com.asc  # This is a private key
-```
-
-Example dump command that also signs the dump, so a restore can check who made
-it (anyone with your public key can create a dump encrypted to you):
-
-```bash
-$ ./vault_dump \
+./vault_dump \
     dump \
     --file="$(date +%s).json.asc" \
     --key=me.at.email.com.pub \
-    --sign-key=backup-host.asc \ # A private key, e.g. one kept only for signing
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe" # Passphrase of the signing key
+    --key=you.at.email.com.pub
+```
+
+Example dump command using a private key (not recommended). The passphrase can
+also be specified with the `VAULT_DUMP_PASSPHRASE` environment variable:
+
+```bash
+./vault_dump \
+    dump \
+    --file="$(date +%s).json.asc" \
+    --passphrase="yo_r-Str0ng-Pa55-phRaSe" \
+    --key=me.at.email.com.asc
+```
+
+Example dump command that also signs the dump, so a restore can check who made
+it (anyone with your public key can create a dump encrypted to you).
+`--sign-key` is a private key, e.g. one kept only for signing, and
+`--passphrase` is the passphrase of that key:
+
+```bash
+./vault_dump \
+    dump \
+    --file="$(date +%s).json.asc" \
+    --key=me.at.email.com.pub \
+    --sign-key=backup-host.asc \
+    --passphrase="yo_r-Str0ng-Pa55-phRaSe"
 ```
 
 The dump ends with a summary: how many mounts, secrets and transit keys are in
@@ -122,16 +125,22 @@ To restore a dump, you will need the following:
     is not default behavior).
   - Write access to each mount.
 
-Example command:
+Example command, where:
+
+  - `--key` is a private key.
+  - `--passphrase` can also be specified with the `VAULT_DUMP_PASSPHRASE`
+    environment variable.
+  - `--verify-key` is optional: it refuses dumps not signed by this key.
+  - `--recreate-mounts` is optional: it attempts to re-create mounts from a dump.
 
 ```bash
-$ ./vault_dump \
+./vault_dump \
     restore \
     --file="somedump.json.asc" \
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe" \ # This can also be specified with VAULT_DUMP_PASSPHRASE environment variable
-    --key=me@email.com.asc \ # This is a private key
-    --verify-key=backup-host.pub \ # optional: refuse dumps not signed by this key
-    --recreate-mounts # attempts to re-create mounts from a dump.
+    --passphrase="yo_r-Str0ng-Pa55-phRaSe" \
+    --key=me@email.com.asc \
+    --verify-key=backup-host.pub \
+    --recreate-mounts
 ```
 
 To see what a restore would do first, add `--dry-run`. It decrypts the dump,
@@ -184,11 +193,12 @@ export its public key again before you restore.
 
 `--key` also takes [age](https://age-encryption.org) key files, for `dump` and
 `restore`. The key type is detected from the file. Post-quantum keys need age
-v1.3.0 or later to create:
+v1.3.0 or later to create. Here `backup.key` is the private key, protected by a
+passphrase:
 
 ```bash
-$ age-keygen -pq | age -p > backup.key   # private key, protected by a passphrase
-$ age -d backup.key | age-keygen -y > backup.pub
+age-keygen -pq | age -p > backup.key
+age -d backup.key | age-keygen -y > backup.pub
 ```
 
 age cannot sign, so `--sign-key` and `--verify-key` take GPG keys here too.
@@ -196,17 +206,17 @@ age cannot sign, so `--sign-key` and `--verify-key` take GPG keys here too.
 `restore`:
 
 ```bash
-$ ./vault_dump dump --file=dump.json.age --key=backup.pub \
+./vault_dump dump --file=dump.json.age --key=backup.pub \
     --sign-key=backup-host.asc --passphrase="passphrase of backup-host.asc"
 
-$ ./vault_dump restore --file=dump.json.age --key=backup.key \
+./vault_dump restore --file=dump.json.age --key=backup.key \
     --verify-key=backup-host.pub --passphrase="passphrase of backup.key"
 ```
 
 The signature is inside the encrypted file. To check it without `vault_dump`:
 
 ```bash
-$ age -d -i backup.key dump.json.age | gpg --verify
+age -d -i backup.key dump.json.age | gpg --verify
 ```
 
   - One dump cannot mix GPG and age keys, or post-quantum and other age keys.
@@ -218,8 +228,8 @@ $ age -d -i backup.key dump.json.age | gpg --verify
 You can download the container image from hub.docker.com:
 
 ```bash
-$ docker pull pyratlabs/vault-dump:latest
-$ podman pull docker.io/pyratlabs/vault-dump:latest
+docker pull pyratlabs/vault-dump:latest
+podman pull docker.io/pyratlabs/vault-dump:latest
 ```
 
 ## License
