@@ -83,23 +83,22 @@ func init() {
 			"(a lower max_versions deletes old versions)")
 }
 
-func restore(dump []byte) {
-	var dumpIn core.VaultDump
+// parseDump reads the JSON of a decrypted dump.
+func parseDump(content []byte) (core.VaultDump, error) {
+	var dump core.VaultDump
+	dec := json.NewDecoder(bytes.NewReader(content))
+	dec.UseNumber() // float64 would round large integer secret values
+	err := dec.Decode(&dump)
+	return dump, err
+}
+
+func restore(dumpIn core.VaultDump) {
 	var sum summary
 	if core.DryRun {
 		sum.plan = &core.Plan{}
 	}
 
 	core.Logger.Debug("restore() called")
-	core.Logger.Debug("unmarshal of dump started")
-
-	dec := json.NewDecoder(bytes.NewReader(dump))
-	dec.UseNumber() // float64 would round large integer secret values
-	jsonErr := dec.Decode(&dumpIn)
-	if jsonErr != nil {
-		core.Logger.Error("failed to unmarshal dump", "err", jsonErr)
-		os.Exit(1)
-	}
 
 	client, err := core.Authenticate()
 	if err != nil {
@@ -227,23 +226,21 @@ func decryptGPG(encDump []byte, verifier *crypto.KeyRing) ([]byte, error) {
 	return []byte(content.GetString()), err
 }
 
-func runRestore() {
-	core.Logger = core.CreateLogger("vault_dump", core.Debug, core.LogFmt)
-
-	core.Logger.Debug("core.Logger created")
-	core.Logger.Debug("run() called")
-
+// openDump decrypts --file with --key and checks its signature; it exits if that
+// fails. Without --verify-key a signature that could not be verified is returned
+// as the second value, nil means verified.
+func openDump() (core.VaultDump, *crypto.SignatureVerificationError) {
 	if core.KeyFile == nil {
 		core.Logger.Debug("empty key file path string",
 			"KeyFile", core.KeyFile)
-		core.Logger.Error("--key needs and argument")
+		core.Logger.Error("--key needs an argument")
 		os.Exit(1)
 	}
 
 	if len(core.KeyFile) > 1 {
-		core.Logger.Debug("too many keys have been specified for restore",
+		core.Logger.Debug("too many keys have been specified",
 			"KeyFile", core.KeyFile)
-		core.Logger.Error("--key can only be specified once for restore")
+		core.Logger.Error("--key can only be specified once to open a dump")
 		os.Exit(1)
 	}
 
@@ -251,8 +248,6 @@ func runRestore() {
 		core.Logger.Error("input file path required (--file|-f)")
 		os.Exit(1)
 	}
-
-	core.Logger.Info("restore has been requested", "file", core.InFile)
 
 	core.IsRestore = true
 	useAge, err := core.UsesAgeKeys()
@@ -290,17 +285,15 @@ func runRestore() {
 	} else {
 		dumpContent, err = decryptGPG(encDump, verifier)
 	}
+	var unverified *crypto.SignatureVerificationError
 	var sigErr crypto.SignatureVerificationError
 	if errors.As(err, &sigErr) {
 		if core.VerifyKey != "" {
-			core.Logger.Error("dump signature check failed, not restoring",
+			core.Logger.Error("dump signature check failed",
 				"file", core.InFile, "verify-key", core.VerifyKey, "err", sigErr.Message)
 			os.Exit(1)
 		}
-		core.Logger.Warn("dump signature not verified: anyone with your public key "+
-			"could have made this file, use --verify-key to require a signature",
-			"file", core.InFile, "reason", sigErr.Message)
-		err = nil
+		unverified, err = &sigErr, nil
 	}
 	if err != nil {
 		core.Logger.Error("failed decrypting input dump file",
@@ -310,7 +303,28 @@ func runRestore() {
 		core.Logger.Info("decrypted input dump file", "file", core.InFile)
 	}
 
-	restore(dumpContent)
+	dump, err := parseDump(dumpContent)
+	if err != nil {
+		core.Logger.Error("failed to unmarshal dump", "err", err)
+		os.Exit(1)
+	}
+	return dump, unverified
+}
+
+func runRestore() {
+	core.Logger = core.CreateLogger("vault_dump", core.Debug, core.LogFmt)
+
+	core.Logger.Debug("core.Logger created")
+	core.Logger.Debug("run() called")
+	core.Logger.Info("restore has been requested", "file", core.InFile)
+
+	dump, unverified := openDump()
+	if unverified != nil {
+		core.Logger.Warn("dump signature not verified: anyone with your public key "+
+			"could have made this file, use --verify-key to require a signature",
+			"file", core.InFile, "reason", unverified.Message)
+	}
+	restore(dump)
 
 	core.Logger.Debug("end of command")
 }

@@ -31,6 +31,7 @@ Available Commands:
   completion  generate the autocompletion script for the specified shell
   dump        Dump Vault to an encrypted JSON file
   help        Help about any command
+  inspect     Check a dump and list what is in it, without using Vault
   restore     Restore an encrypted JSON dump to Vault
 
 Flags:
@@ -109,6 +110,38 @@ dumped, and what is missing is in the `skipped` list as `<path> (settings)`.
 
 `--file` is only replaced once the new dump is completely written, so you need
 write access to its directory.
+
+### Checking a dump
+
+`inspect` decrypts a dump and lists what is in it. It does not use Vault, and
+shows paths only, never the content of a secret:
+
+```bash
+./vault_dump inspect --file="somedump.json.asc" --key=me@email.com.asc \
+    --passphrase="yo_r-Str0ng-Pa55-phRaSe" --verify-key=backup-host.pub
+```
+
+```text
+Created:    2026-12-23 16:09:06 UTC
+Vault:      https://vault.example.com:8200
+Signature:  valid
+Contents:   2 mounts, 2 secrets, 1 transit key
+
+apps/ (kv v2, 2 secrets)
+  apps/db
+  apps/team/api
+transit/ (transit, 1 transit key)
+  transit/k1
+
+Not in this dump:
+  transit/nobackup
+```
+
+  - The exit code is 1 if the dump cannot be decrypted or read, or if
+    `--verify-key` is used and the signature is missing or wrong.
+  - The report goes to stdout and the logs to stderr, so you can use `grep` on it.
+  - `Not in this dump` is what `dump` skipped. Dumps made with v0.6.0 or older do
+    not have this list.
 
 ### Restore prerequisites
 

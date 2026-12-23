@@ -84,6 +84,40 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 
 	unmountAll(client)
 
+	// inspect needs no Vault, and prints its report alone on stdout
+	inspect := func(args ...string) (string, error) {
+		cmd := exec.Command(bin, append([]string{"inspect", "-p", passphrase}, args...)...)
+		cmd.Env = append(os.Environ(), "VAULT_ADDR=http://127.0.0.1:1", "VAULT_TOKEN=none")
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	for name, tt := range map[string]struct {
+		args      []string
+		signature string
+	}{
+		"signed GPG dump":         {[]string{"-k", "../test/jsmith.asc", "-f", dump, "--verify-key", "../test/jsmith.pub"}, "Signature:  valid\n"},
+		"unsigned GPG dump":       {[]string{"-k", "../test/jsmith.asc", "-f", unsigned}, "Signature:  not signed\n"},
+		"signed age dump":         {[]string{"-k", ageKey, "-f", ageDump, "--verify-key", "../test/jsmith.pub"}, "Signature:  valid\n"},
+		"signed age dump, no key": {[]string{"-k", ageKey, "-f", ageDump}, "Signature:  not checked"},
+		"unsigned age dump":       {[]string{"-k", ageKey, "-f", ageUnsigned}, "Signature:  not signed\n"},
+	} {
+		out, err := inspect(tt.args...)
+		if err != nil {
+			t.Errorf("inspect %s: %v", name, err)
+		}
+		if !strings.HasPrefix(out, "Created: ") {
+			t.Errorf("inspect %s: stdout should only have the report:\n%s", name, out)
+		}
+		assertContains(t, out, tt.signature, "2 secrets, 1 transit key\n", "\n  e2e/apps/db/primary\n", "\n  e2e-transit/k1\n",
+			"Not in this dump:\n  e2e-transit/nobackup\n")
+		if strings.Contains(out, "12345678901234567890") || strings.Contains(out, "port") {
+			t.Errorf("inspect %s printed secret content:\n%s", name, out)
+		}
+	}
+	if out, err := inspect("-k", "../test/jsmith.asc", "-f", unsigned, "--verify-key", "../test/jsmith.pub"); err == nil || out != "" {
+		t.Errorf("inspecting an unsigned dump with --verify-key: want exit 1 and no report, got err %v:\n%s", err, out)
+	}
+
 	// with --verify-key an unsigned dump is refused before anything is written
 	refused, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned,
 		"--recreate-mounts", "--verify-key", "../test/jsmith.pub").CombinedOutput()
