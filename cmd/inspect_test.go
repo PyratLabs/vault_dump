@@ -29,12 +29,14 @@ transit/ (transit, 1 transit key)
 `
 	for name, tt := range map[string]struct{ json, want string }{
 		"partial dump":      {head + `,"skipped":[],"only":["apps/","transit/k1"]}`, strings.Replace(body, "Contents:", "Only:       apps/, transit/k1\nContents:", 1) + "Not in this dump: nothing was skipped\n"},
-		"something skipped": {head + `,"skipped":["transit/nobackup","sys/policies/acl/"]}`, body + "Not in this dump:\n  sys/policies/acl/\n  transit/nobackup\n"},
-		"nothing skipped": {head + `,"skipped":[],"policies":[{"name":"team/app","policy":"s3cret-policy"},{"name":"default","policy":""}]}`,
-			strings.Replace(strings.TrimSuffix(body, "\n"), "1 transit key\n\n", "1 transit key, 2 policies\n\n", 1) +
-				"policies (2)\n  sys/policies/acl/default\n  sys/policies/acl/team/app\n\nNot in this dump: nothing was skipped\n"},
-		"dump without policies": {head + `,"skipped":[]}`, body + "Not in this dump:\n  sys/policies/acl/ (the dump was made with v0.8.0 or older)\n"},
-		"older dump":            {head + `}`, body + "Not in this dump: not recorded, the dump was made with v0.6.0 or older\n"},
+		"something skipped": {head + `,"auth":[],"skipped":["transit/nobackup","sys/policies/acl/"]}`, body + "Not in this dump:\n  sys/policies/acl/\n  transit/nobackup\n"},
+		"nothing skipped": {head + `,"skipped":[],"auth":[{"mount":"auth/approle/","type":"approle","paths":[{"path":"auth/approle/role/app","secrets":[{"role_id":"s3cret-id"}]}]}],"policies":[{"name":"team/app","policy":"s3cret-policy"},{"name":"default","policy":""}]}`,
+			strings.Replace(strings.TrimSuffix(body, "\n"), "1 transit key\n\n", "1 transit key, 1 login method, 2 policies\n\n", 1) +
+				"auth/approle/ (approle, 1 role)\n  auth/approle/role/app\npolicies (2)\n  sys/policies/acl/default\n  sys/policies/acl/team/app\n\nNot in this dump: nothing was skipped\n"},
+		"dump without policies": {head + `,"auth":[],"skipped":[]}`, body + "Not in this dump:\n  sys/policies/acl/ (the dump was made with v0.8.0 or older)\n"},
+		"dump without logins": {head + `,"skipped":[],"policies":[{"name":"default"}]}`, strings.Replace(strings.TrimSuffix(body, "\n"), "1 transit key\n\n", "1 transit key, 1 policy\n\n", 1) +
+			"policies (1)\n  sys/policies/acl/default\n\nNot in this dump:\n  auth/ (the dump was made with v0.11.1 or older)\n"},
+		"older dump": {head + `}`, body + "Not in this dump: not recorded, the dump was made with v0.6.0 or older\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, err := parseDump([]byte(tt.json))

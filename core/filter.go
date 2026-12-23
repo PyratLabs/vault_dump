@@ -7,7 +7,7 @@ import (
 )
 
 // PathUsage is the help text of --path, which every command has.
-const PathUsage = "only this secret, transit key or policy, e.g. apps/db, or with a / at the\n" +
+const PathUsage = "only this secret, transit key, policy or login role, e.g. apps/db, or with a / at the\n" +
 	"end everything in this folder or mount, e.g. apps/ (can be repeated)"
 
 // covers reports whether a filter selects path. A filter ending in / selects
@@ -50,7 +50,7 @@ func fullPath(m MountDump, p PathDump) string {
 func CheckPaths(d VaultDump) error {
 	for _, f := range Paths {
 		filter := []string{f}
-		if !slices.ContainsFunc(d.Mounts, func(m MountDump) bool {
+		if !slices.ContainsFunc(slices.Concat(d.Mounts, d.Auth), func(m MountDump) bool {
 			return covers(filter, m.Mount) || slices.ContainsFunc(m.Paths, func(p PathDump) bool {
 				return covers(filter, fullPath(m, p))
 			})
@@ -72,19 +72,8 @@ func FilterDump(d *VaultDump) error {
 		return err
 	}
 
-	var mounts []MountDump
-	for _, m := range d.Mounts {
-		whole, _ := Select(m.Mount)
-		if !whole {
-			m.Paths = slices.DeleteFunc(m.Paths, func(p PathDump) bool { return !covers(Paths, fullPath(m, p)) })
-			if len(m.Paths) == 0 {
-				continue
-			}
-		}
-		m.Partial = !whole || len(d.Only) > 0 && !covers(d.Only, m.Mount)
-		mounts = append(mounts, m)
-	}
-	d.Mounts = mounts
+	d.Mounts = filterMounts(d.Mounts, d.Only)
+	d.Auth = filterMounts(d.Auth, d.Only)
 	d.Policies = slices.DeleteFunc(d.Policies, func(p Policy) bool { return !IsSelected(PolicyPath + p.Name) })
 
 	if len(Paths) > 0 {
@@ -93,4 +82,20 @@ func FilterDump(d *VaultDump) error {
 		})
 	}
 	return nil
+}
+
+func filterMounts(all []MountDump, only []string) []MountDump {
+	mounts := all[:0:0] // stays nil if it was: not recorded
+	for _, m := range all {
+		whole, _ := Select(m.Mount)
+		if !whole {
+			m.Paths = slices.DeleteFunc(m.Paths, func(p PathDump) bool { return !covers(Paths, fullPath(m, p)) })
+			if len(m.Paths) == 0 {
+				continue
+			}
+		}
+		m.Partial = !whole || len(only) > 0 && !covers(only, m.Mount)
+		mounts = append(mounts, m)
+	}
+	return mounts
 }

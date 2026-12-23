@@ -116,3 +116,33 @@ func TestFilterDumpPolicies(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterDumpAuth(t *testing.T) {
+	for filter, want := range map[string]string{
+		"": "auth/approle/role/app auth/approle/role/b auth/k8s/config", "auth/": "auth/approle/role/app auth/approle/role/b auth/k8s/config",
+		"auth/k8s/": "auth/k8s/config", "auth/approle/role/app": "auth/approle/role/app", "sys/policies/acl/a": "",
+	} {
+		setPaths(t)
+		if filter != "" {
+			setPaths(t, filter)
+		}
+		d := VaultDump{Policies: []Policy{{Name: "a"}}, Accessors: map[string]string{"auth_approle_1": "auth/approle/"}, Auth: []MountDump{
+			{Mount: "auth/approle/", Type: "approle", Paths: []PathDump{{Path: "auth/approle/role/app"}, {Path: "auth/approle/role/b"}}},
+			{Mount: "auth/k8s/", Type: "kubernetes", Paths: []PathDump{{Path: "auth/k8s/config"}}}}}
+		if err := FilterDump(&d); err != nil {
+			t.Errorf("%q: %v", filter, err)
+		}
+		var got []string
+		for _, m := range d.Auth {
+			for _, p := range m.Paths {
+				got = append(got, p.Path)
+			}
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("%q: got %q, want %q", filter, g, want)
+		}
+		if len(d.Accessors) != 1 { // policies need them, also when they are all that is selected
+			t.Errorf("%q: the accessors are gone", filter)
+		}
+	}
+}

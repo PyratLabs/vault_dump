@@ -33,18 +33,7 @@ var mounts = map[string]*vault.MountInput{
 }
 
 func TestDumpRestoreRoundTrip(t *testing.T) {
-	if os.Getenv("VAULT_ADDR") == "" {
-		t.Fatal("VAULT_ADDR is not set: run `just e2e`")
-	}
-	client, err := vault.NewClient(vault.DefaultConfig()) // reads VAULT_ADDR and VAULT_TOKEN
-	must(t, err)
-
-	bin := filepath.Join(t.TempDir(), "vault_dump")
-	build := []string{"build", "-o", bin}
-	if os.Getenv("GOCOVERDIR") != "" { // `just coverage`: the binary writes its coverage there
-		build = append(build, "-cover", "-coverpkg=github.com/PyratLabs/vault_dump/...")
-	}
-	run(t, "go", append(build, "..")...)
+	client, bin := setup(t)
 
 	unmountAll(client) // leftovers from an earlier failed run
 	for path, in := range mounts {
@@ -443,6 +432,24 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		`{"port":5432,"tls":true,"user":"db"}`)
 }
 
+// setup returns a client for the server and the path of a new build of vault_dump.
+func setup(t *testing.T) (client *vault.Client, bin string) {
+	t.Helper()
+	if os.Getenv("VAULT_ADDR") == "" {
+		t.Fatal("VAULT_ADDR is not set: run `just e2e`")
+	}
+	client, err := vault.NewClient(vault.DefaultConfig()) // reads VAULT_ADDR and VAULT_TOKEN
+	must(t, err)
+
+	bin = filepath.Join(t.TempDir(), "vault_dump")
+	build := []string{"build", "-o", bin}
+	if os.Getenv("GOCOVERDIR") != "" { // `just coverage`: the binary writes its coverage there
+		build = append(build, "-cover", "-coverpkg=github.com/PyratLabs/vault_dump/...")
+	}
+	run(t, "go", append(build, "..")...)
+	return client, bin
+}
+
 // ageKeyPair writes a post-quantum age key pair; the private key needs passphrase.
 func ageKeyPair(t *testing.T, dir string) (public, private string) {
 	t.Helper()
@@ -501,12 +508,17 @@ func read(t *testing.T, client *vault.Client, path string) *vault.Secret {
 	return secret
 }
 
+func toJSON(t *testing.T, v interface{}) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	must(t, err)
+	return string(b)
+}
+
 func assertJSON(t *testing.T, what string, got interface{}, want string) {
 	t.Helper()
-	b, err := json.Marshal(got)
-	must(t, err)
-	if string(b) != want {
-		t.Errorf("%s\n got: %s\nwant: %s", what, b, want)
+	if g := toJSON(t, got); g != want {
+		t.Errorf("%s\n got: %s\nwant: %s", what, g, want)
 	}
 }
 
