@@ -43,6 +43,9 @@ Flags:
 Use "vault_dump [command] --help" for more information about a command.
 ```
 
+A request to Vault times out after 10 seconds. For a slow Vault, set the
+`VAULT_CLIENT_TIMEOUT` environment variable, for example to `60s`.
+
 ### Dump prerequisites
 
 To dump, you need to ensure you have the following:

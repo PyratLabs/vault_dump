@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	hclog "github.com/hashicorp/go-hclog"
 	vault "github.com/hashicorp/vault/api"
@@ -172,5 +173,24 @@ func TestNewMountDumpKeepsMountSettings(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestAuthenticateTimeout(t *testing.T) {
+	setEnv(t, "http://127.0.0.1:1", "t")
+	for env, want := range map[string]time.Duration{"": 10 * time.Second, "90s": 90 * time.Second, "90": 90 * time.Second} {
+		t.Setenv("VAULT_CLIENT_TIMEOUT", env)
+		client, err := Authenticate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := client.ClientTimeout(); got != want {
+			t.Errorf("VAULT_CLIENT_TIMEOUT=%q: got %s, want %s", env, got, want)
+		}
+	}
+
+	t.Setenv("VAULT_CLIENT_TIMEOUT", "soon")
+	if _, err := Authenticate(); err == nil {
+		t.Error("an invalid VAULT_CLIENT_TIMEOUT should be an error")
 	}
 }

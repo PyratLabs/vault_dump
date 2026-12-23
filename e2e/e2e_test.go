@@ -171,6 +171,20 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	must(t, err)
 	assertContains(t, out, "Only:       e2e/apps/db/, e2e-transit/k1\n", "2 mounts, 1 secret, 1 transit key\n")
 
+	// Vault refuses this token: that is not a connection
+	for _, args := range [][]string{
+		{"dump", "-k", "../test/jsmith.pub", "-f", filepath.Join(dir, "refused")},
+		{"restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump},
+	} {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "VAULT_TOKEN=wrong")
+		out, err := cmd.CombinedOutput()
+		if err == nil || strings.Contains(string(out), "connected to vault") {
+			t.Errorf("%s with a wrong token: want exit 1 without \"connected to vault\", got %v:\n%s", args[0], err, out)
+		}
+		assertContains(t, string(out), os.Getenv("VAULT_ADDR"), "permission denied")
+	}
+
 	unmountAll(client)
 
 	// with --verify-key an unsigned dump is refused before anything is written
