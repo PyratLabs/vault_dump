@@ -1,11 +1,11 @@
-FROM golang:1.24-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 WORKDIR /build/vault_dump
 COPY . .
 
-RUN apk add --no-cache git make \
+RUN apk add --no-cache git just \
     && go mod download \
-    && make linux-amd64 \
+    && just linux-amd64 \
     && adduser -D -g '' vault_dump
 
 FROM alpine:3.22

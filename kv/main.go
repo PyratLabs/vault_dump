@@ -1,9 +1,9 @@
 package kv
 
 import (
-	"fmt"
-	"regexp"
-	"strconv"
+	"errors"
+	"os"
+	"strings"
 
 	"github.com/PyratLabs/vault_dump/core"
 
@@ -11,103 +11,57 @@ import (
 )
 
 type KvSecretDump struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	Key   string      `json:"key"`
+	Value interface{} `json:"value"`
 }
 
-func CreateKVMount(client *vault.Client, mount string, version int, description string, config vault.MountConfigOutput, options map[string]string) {
-	var configIn vault.MountInput
-	var configStruct struct {
-		Config vault.MountConfigInput `json:"config"`
-	}
-
-	if options == nil {
-		options = make(map[string]string)
-	}
-
-	options["version"] = strconv.Itoa(version)
-
-	configIn.Options = options
-	configIn.Type = "kv"
-	configIn.Description = description
-
-	muErr := core.MarshalUnmarshal(config, &configStruct)
-	if muErr != nil {
-		core.Logger.Error("failed to marshal/unmarshal mount config",
-			"err", muErr)
-	}
-
-	configIn.Config = configStruct.Config
-
-	client.Sys().Mount(mount, &configIn)
+// v2Path turns a full secret path into its KV v2 API path:
+// ("apps/prod/", "apps/prod/db", "data") gives "apps/prod/data/db".
+func v2Path(mount string, path string, kind string) string {
+	return mount + kind + "/" + strings.TrimPrefix(path, mount)
 }
 
-func ListKvSecrets(client *vault.Client, mount string) []string {
-	var keys *vault.Secret
-	var kvPath string
-	var kv2Path string
+// isV2 reports whether a kv mount's options say it is KV version 2.
+func isV2(options map[string]string) bool {
+	return options["version"] == "2"
+}
+
+// ListKvSecrets lists every secret under path, which is mount or a folder in it.
+func ListKvSecrets(client *vault.Client, mount string, path string, v2 bool) []string {
 	var outPaths []string
-	var pathCheck string
-	var reSearch *regexp.Regexp
-	var reReplace string
-	var vPrefix string
-
-	core.Logger.Debug("listKvSecrets() called")
-
-	reSearch = regexp.MustCompile("^(.*?)/")
-	reReplace = "${1}/metadata/$2"
-	kvPath = mount
-	kv2Path = reSearch.ReplaceAllString(mount, reReplace)
-
 	var secretPaths struct {
 		Paths []string `json:"keys"`
 	}
 
-	core.Logger.Debug("reading path", "kvPath", kvPath)
-	kvkeys, kverr := client.Logical().List(kvPath)
-	core.Logger.Debug("results found with v1 list",
-		"results", len(kvkeys.Data))
-	if kverr != nil {
-		core.Logger.Error("could not list paths", "mount", mount, "err", kverr)
+	core.Logger.Debug("listKvSecrets() called")
+
+	listPath := path
+	if v2 {
+		listPath = v2Path(mount, path, "metadata")
 	}
 
-	if len(kvkeys.Data) < 1 {
-		core.Logger.Debug("could not find v1 secret, trying v2",
-			"kv2Path", kv2Path)
-		kv2keys, kv2err := client.Logical().List(kv2Path)
-		if kv2err != nil {
-			core.Logger.Error("count not list paths",
-				"mount", mount, "err", kv2err)
-		}
-		keys = kv2keys
-		vPrefix = "v2"
-	} else {
-		core.Logger.Debug("could not find v2 secret, trying v1",
-			"kvPath", kvPath)
-		keys = kvkeys
-		vPrefix = "v1"
+	core.Logger.Debug("reading path", "path", listPath)
+	keys, err := client.Logical().List(listPath)
+	if err != nil {
+		core.Logger.Error("could not list paths", "mount", mount,
+			"path", listPath, "err", err)
+		os.Exit(1)
+	}
+	if keys == nil { // nothing stored here, e.g. an empty mount
+		return nil
 	}
 
-	if keys != nil {
-		munErr := core.MarshalUnmarshal(keys.Data, &secretPaths)
-		if munErr != nil {
-			core.Logger.Error("json marshal/unmarshal failed", "err", munErr)
-		}
+	munErr := core.MarshalUnmarshal(keys.Data, &secretPaths)
+	if munErr != nil {
+		core.Logger.Error("json marshal/unmarshal failed", "err", munErr)
+	}
 
-		for _, p := range secretPaths.Paths {
-			pathCheck = p[len(p)-1:]
-			newPath := fmt.Sprintf("%s%s", mount, p)
-			returnPath := fmt.Sprintf("%s:%s", vPrefix, newPath)
-			if pathCheck == "/" {
-				core.Logger.Debug("path found", "path", p)
-				outPaths = append(outPaths, ListKvSecrets(client, newPath)...)
-				if outPaths == nil {
-					core.Logger.Error("could not read path", "path", newPath)
-				}
-
-			} else {
-				outPaths = append(outPaths, returnPath)
-			}
+	for _, p := range secretPaths.Paths {
+		if strings.HasSuffix(p, "/") {
+			core.Logger.Debug("path found", "path", p)
+			outPaths = append(outPaths, ListKvSecrets(client, mount, path+p, v2)...)
+		} else {
+			outPaths = append(outPaths, path+p)
 		}
 	}
 
@@ -115,149 +69,97 @@ func ListKvSecrets(client *vault.Client, mount string) []string {
 }
 
 func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) core.MountDump {
-	var output core.MountDump
 	var outputPath core.PathDump
 	var outputSecret KvSecretDump
-	var secVer string
-	var secPath string
-	var sec2Path string
-	var secList []string
-	var verSearch *regexp.Regexp
-	var verSplit []string
-	var secSearch *regexp.Regexp
-	var secReplace string
-
-	var kvSecret map[string]string
-	var kv2Secret struct {
-		Data map[string]string `json:"data"`
-	}
 
 	core.Logger.Debug("dumpKvMount() called")
 
-	output.Mount = mount
-	output.Type = "kv"
-	output.Options = config.Options
-	output.Config = config.Config
-	output.Description = config.Description
+	v2 := isV2(config.Options)
 
-	secList = ListKvSecrets(client, mount)
+	output := core.NewMountDump(mount, config)
+	output.Version = 1
+	if v2 {
+		output.Version = 2
+	}
+
+	secList := ListKvSecrets(client, mount, mount, v2)
 
 	core.Logger.Debug("secrets list generated", "secList", secList)
 
-	for _, sec := range secList {
-		verSearch = regexp.MustCompile(":")
-		verSplit = verSearch.Split(sec, 2)
-		secVer = verSplit[0]
-		secPath = verSplit[1]
-		secSearch = regexp.MustCompile("^(.*?)/")
-		secReplace = "${1}/data/${2}"
-		sec2Path = secSearch.ReplaceAllString(verSplit[1], secReplace)
+	for _, secPath := range secList {
+		readPath := secPath
+		if v2 {
+			readPath = v2Path(mount, secPath, "data")
+		}
 
 		core.Logger.Info("backing up kv path", "mount", mount,
-			"path", secPath, "version", secVer)
+			"path", secPath, "version", output.Version)
+
+		readsec, readerr := client.Logical().Read(readPath)
+		if readerr != nil {
+			core.Logger.Error("cannot read secret path",
+				"path", readPath, "err", readerr)
+			os.Exit(1)
+		}
+		if readsec == nil {
+			core.Logger.Warn("secret not found, skipping", "path", readPath)
+			continue
+		}
+
+		data := readsec.Data
+		if v2 {
+			// "data" is null when the latest version is deleted
+			data, _ = readsec.Data["data"].(map[string]interface{})
+		}
 
 		outputPath.Path = secPath
-
-		switch secVer {
-		case "v1":
-			output.Version = 1
-
-			readsec, readerr := client.Logical().Read(secPath)
-			if readerr != nil {
-				core.Logger.Error("cannot read v1 secret path",
-					"path", secPath)
-			}
-
-			munErr := core.MarshalUnmarshal(readsec.Data, &kvSecret)
-			if munErr != nil {
-				core.Logger.Error("json marshal/unmarshal failed",
-					"err", munErr)
-			}
-
-			for k, v := range kvSecret {
-				outputSecret.Key = k
-				outputSecret.Value = v
-				core.Logger.Debug("appending secret key-value pair", "key", k)
-				outputPath.Secrets = append(outputPath.Secrets,
-					outputSecret)
-			}
-
-			kvSecret = nil
-		default:
-			output.Version = 2
-
-			readsec, readerr := client.Logical().Read(sec2Path)
-			if readerr != nil {
-				core.Logger.Error("cannot read v2 secret path",
-					"path", sec2Path)
-			}
-
-			munErr := core.MarshalUnmarshal(readsec.Data, &kv2Secret)
-			if munErr != nil {
-				core.Logger.Error("json marshal/unmarshal failed",
-					"err", munErr)
-			}
-
-			for k, v := range kv2Secret.Data {
-				outputSecret.Key = k
-				outputSecret.Value = v
-				core.Logger.Debug("appending secret key-value pair", "key", k)
-				outputPath.Secrets = append(outputPath.Secrets,
-					outputSecret)
-			}
-
-			kv2Secret.Data = nil
+		for k, v := range data {
+			outputSecret.Key = k
+			outputSecret.Value = v
+			core.Logger.Debug("appending secret key-value pair", "key", k)
+			outputPath.Secrets = append(outputPath.Secrets, outputSecret)
 		}
 
 		output.Paths = append(output.Paths, outputPath)
-		outputPath.Path = ""
 		outputPath.Secrets = nil
 	}
 
 	return output
 }
 
-func RestoreKvPath(client *vault.Client, mount string, path string, secrets []map[string]interface{}) {
-	var v1payload = make(map[string]interface{})
-	var v2payload = make(map[string]interface{})
-	var kv2Payload = make(map[string]interface{})
-	var reSearch *regexp.Regexp
-	var reReplace string
+func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, secrets []map[string]interface{}) error {
+	var payload = make(map[string]interface{})
+	writePath := path
 
 	core.Logger.Debug("restoreKvPath() called")
 
 	for _, s := range secrets {
-		v1payload[s["key"].(string)] = s["value"].(string)
-		kv2Payload[s["key"].(string)] = s["value"].(string)
+		payload[s["key"].(string)] = s["value"]
 	}
 
-	v2payload["data"] = kv2Payload
+	if v2 {
+		writePath = v2Path(mount, path, "data")
+		payload = map[string]interface{}{"data": payload}
+	}
 
-	_, wErr := client.Logical().Write(path, v1payload)
+	_, wErr := client.Logical().Write(writePath, payload)
 	if wErr != nil {
-		core.Logger.Debug("looks like this is a v2 secret", "err", wErr)
-		reSearch = regexp.MustCompile(fmt.Sprintf("^(%s)", mount))
-		reReplace = "${1}data/${2}"
-		sec2Path := reSearch.ReplaceAllString(path, reReplace)
-		core.Logger.Debug("attempting to write to v2 path", "path", sec2Path)
-
-		_, w2Err := client.Logical().Write(sec2Path, v2payload)
-		if w2Err != nil {
-			core.Logger.Error("failed to restore secret",
-				"path", path, "err", w2Err)
-		} else {
-			core.Logger.Info("restored kv secret", "mount", mount,
-				"path", path, "version", "v2")
-		}
+		core.Logger.Error("failed to restore secret",
+			"path", writePath, "err", wErr)
 	} else {
 		core.Logger.Info("restored kv secret", "mount", mount,
-			"path", path, "version", "v1")
+			"path", path, "v2", v2)
 	}
+	return wErr
 }
 
-func RestoreKvMount(client *vault.Client, mount string, paths []core.PathDump) {
+// RestoreKvMount writes paths into a kv mount that has the given options.
+// It returns the errors of every path that failed.
+func RestoreKvMount(client *vault.Client, mount string, options map[string]string, paths []core.PathDump) error {
 	core.Logger.Debug("restoreKvMount() called")
 	var secrets []map[string]interface{}
+	var errs []error
+	v2 := isV2(options)
 
 	for _, p := range paths {
 		core.Logger.Info("restoring secret path",
@@ -265,8 +167,9 @@ func RestoreKvMount(client *vault.Client, mount string, paths []core.PathDump) {
 		for _, s := range p.Secrets {
 			secrets = append(secrets, s.(map[string]interface{}))
 		}
-		RestoreKvPath(client, mount, p.Path, secrets)
+		errs = append(errs, RestoreKvPath(client, mount, p.Path, v2, secrets))
 
 		secrets = nil
 	}
+	return errors.Join(errs...)
 }

@@ -1,0 +1,182 @@
+package kv
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"sync"
+	"testing"
+
+	"github.com/PyratLabs/vault_dump/core"
+	hclog "github.com/hashicorp/go-hclog"
+	vault "github.com/hashicorp/vault/api"
+)
+
+func init() { core.Logger = hclog.NewNullLogger() }
+
+type reply struct {
+	code int
+	body string
+}
+
+// fakeVault answers "METHOD /v1/path" (LIST for list calls) from routes and
+// records PUT bodies by path. Unknown paths get Vault's empty 404.
+func fakeVault(t *testing.T, routes map[string]reply) (*vault.Client, *sync.Map) {
+	writes := &sync.Map{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := r.Method
+		if r.URL.Query().Get("list") == "true" {
+			method = "LIST"
+		}
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(r.Body)
+			writes.Store(r.URL.Path, string(body))
+		}
+		rep, ok := routes[method+" "+r.URL.Path]
+		if !ok {
+			rep = reply{404, `{"errors":[]}`}
+		}
+		w.WriteHeader(rep.code)
+		io.WriteString(w, rep.body)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := vault.NewClient(&vault.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, writes
+}
+
+func TestDumpKvMount(t *testing.T) {
+	v2 := map[string]string{"version": "2"}
+	tests := []struct {
+		name        string
+		mount       string
+		options     map[string]string
+		routes      map[string]reply
+		want        map[string]map[string]string // path -> key -> value as JSON
+		wantVersion int
+	}{
+		{
+			name:    "v2 mount with a slash in its name keeps non-string values",
+			mount:   "apps/prod/",
+			options: v2,
+			routes: map[string]reply{
+				"LIST /v1/apps/prod/metadata":      {200, `{"data":{"keys":["db","team/"]}}`},
+				"LIST /v1/apps/prod/metadata/team": {200, `{"data":{"keys":["api"]}}`},
+				"GET /v1/apps/prod/data/db":        {200, `{"data":{"data":{"user":"app","port":5432,"tls":true},"metadata":{"version":1}}}`},
+				"GET /v1/apps/prod/data/team/api":  {200, `{"data":{"data":{"token":"abc"},"metadata":{"version":3}}}`},
+			},
+			want: map[string]map[string]string{
+				"apps/prod/db":       {"user": `"app"`, "port": `5432`, "tls": `true`},
+				"apps/prod/team/api": {"token": `"abc"`},
+			},
+			wantVersion: 2,
+		},
+		{
+			name:    "v2 mount where the token may list metadata/ but not the mount root",
+			mount:   "secret/",
+			options: v2,
+			routes: map[string]reply{
+				"LIST /v1/secret":          {403, `{"errors":["permission denied"]}`},
+				"LIST /v1/secret/metadata": {200, `{"data":{"keys":["db"]}}`},
+				"GET /v1/secret/data/db":   {200, `{"data":{"data":{"pass":"x"},"metadata":{"version":1}}}`},
+			},
+			want:        map[string]map[string]string{"secret/db": {"pass": `"x"`}},
+			wantVersion: 2,
+		},
+		{
+			name:    "v1 mount with a folder",
+			mount:   "kv/",
+			options: map[string]string{"version": "1"},
+			routes: map[string]reply{
+				"LIST /v1/kv":         {200, `{"data":{"keys":["app","team/"]}}`},
+				"LIST /v1/kv/team":    {200, `{"data":{"keys":["api"]}}`},
+				"GET /v1/kv/app":      {200, `{"data":{"pass":"x"}}`},
+				"GET /v1/kv/team/api": {200, `{"data":{"token":"abc"}}`},
+			},
+			want: map[string]map[string]string{
+				"kv/app":      {"pass": `"x"`},
+				"kv/team/api": {"token": `"abc"`},
+			},
+			wantVersion: 1,
+		},
+		{
+			name:        "empty v1 mount",
+			mount:       "kv/",
+			routes:      map[string]reply{},
+			want:        map[string]map[string]string{},
+			wantVersion: 1,
+		},
+		{
+			name:        "empty v2 mount",
+			mount:       "secret/",
+			options:     v2,
+			routes:      map[string]reply{},
+			want:        map[string]map[string]string{},
+			wantVersion: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, _ := fakeVault(t, tt.routes)
+			out := DumpKvMount(client, tt.mount, &vault.MountOutput{Type: "kv", Options: tt.options})
+
+			// --recreate-mounts creates the mount with this version
+			if out.Version != tt.wantVersion {
+				t.Errorf("version: got %d, want %d", out.Version, tt.wantVersion)
+			}
+
+			got := map[string]map[string]string{}
+			for _, p := range out.Paths {
+				got[p.Path] = map[string]string{}
+				for _, s := range p.Secrets {
+					sec := s.(KvSecretDump)
+					v, _ := json.Marshal(sec.Value)
+					got[p.Path][sec.Key] = string(v)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("dumped secrets\n got: %v\nwant: %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRestoreKvPathKeepsNonStringValues(t *testing.T) {
+	client, writes := fakeVault(t, map[string]reply{
+		"PUT /v1/apps/prod/data/db": {200, `{"data":{"version":1}}`},
+	})
+
+	RestoreKvPath(client, "apps/prod/", "apps/prod/db", true, []map[string]interface{}{
+		{"key": "user", "value": "app"},
+		{"key": "port", "value": json.Number("5432")},
+	})
+
+	got, _ := writes.Load("/v1/apps/prod/data/db")
+	if want := `{"data":{"port":5432,"user":"app"}}`; got != want {
+		t.Errorf("v2 write body\n got: %v\nwant: %s", got, want)
+	}
+}
+
+func TestRestoreKvMountReportsFailedV1WriteWithoutRetryUnderData(t *testing.T) {
+	client, writes := fakeVault(t, map[string]reply{
+		"PUT /v1/kv/app":      {500, `{"errors":["internal error"]}`},
+		"PUT /v1/kv/data/app": {204, ``}, // a v1 mount accepts any path
+	})
+
+	err := RestoreKvMount(client, "kv/", map[string]string{"version": "1"}, []core.PathDump{
+		{Path: "kv/app", Secrets: []interface{}{map[string]interface{}{"key": "pass", "value": "x"}}},
+	})
+
+	if err == nil {
+		t.Error("a failed write must be returned so restore can exit 1")
+	}
+	if got, ok := writes.Load("/v1/kv/data/app"); ok {
+		t.Errorf("wrote a stray secret at kv/data/app: %v", got)
+	}
+}

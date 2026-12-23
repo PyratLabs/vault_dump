@@ -80,6 +80,18 @@ $ ./vault_dump \
     --key=me.at.email.com.asc  # This is a private key
 ```
 
+Example dump command that also signs the dump, so a restore can check who made
+it (anyone with your public key can create a dump encrypted to you):
+
+```bash
+$ ./vault_dump \
+    dump \
+    --file="$(date +%s).json.asc" \
+    --key=me.at.email.com.pub \
+    --sign-key=backup-host.asc \ # A private key, e.g. one kept only for signing
+    --passphrase="yo_r-Str0ng-Pa55-phRaSe" # Passphrase of the signing key
+```
+
 ### Restore prerequisites
 
 To restore a dump, you will need the following:
@@ -103,8 +115,12 @@ $ ./vault_dump \
     --file="somedump.json.asc" \
     --passphrase="yo_r-Str0ng-Pa55-phRaSe" \ # This can also be specified with VAULT_DUMP_PASSPHRASE environment variable
     --key=me@email.com.asc \ # This is a private key
+    --verify-key=backup-host.pub \ # optional: refuse dumps not signed by this key
     --recreate-mounts # attempts to re-create mounts from a dump.
 ```
+
+Without `--verify-key`, a dump that is not signed (or signed by a key you did
+not pass) still restores, with a warning.
 
 ### Container image
 

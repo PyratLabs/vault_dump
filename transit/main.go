@@ -1,7 +1,9 @@
 package transit
 
 import (
+	"errors"
 	"fmt"
+	"os"
 
 	"github.com/PyratLabs/vault_dump/core"
 	vault "github.com/hashicorp/vault/api"
@@ -11,34 +13,8 @@ type TransitSecretDump struct {
 	Backup string `json:"backup"`
 }
 
-func CreateTransitMount(client *vault.Client, mount string, version int, description string, config vault.MountConfigOutput, options map[string]string) {
-	var configIn vault.MountInput
-	var configStruct struct {
-		Config vault.MountConfigInput `json:"config"`
-	}
-
-	if options == nil {
-		options = make(map[string]string)
-	}
-
-	configIn.Options = options
-	configIn.Type = "transit"
-	configIn.Description = description
-
-	muErr := core.MarshalUnmarshal(config, &configStruct)
-	if muErr != nil {
-		core.Logger.Error("failed to marshal/unmarshal mount config",
-			"err", muErr)
-	}
-
-	configIn.Config = configStruct.Config
-
-	client.Sys().Mount(mount, &configIn)
-}
-
 func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOutput) core.MountDump {
 	var keysPath string
-	var output core.MountDump
 	var outputPath core.PathDump
 	var keyBackup TransitSecretDump
 
@@ -52,12 +28,8 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 
 	core.Logger.Debug("dumpTransitMount() called")
 
-	output.Mount = mount
-	output.Type = "transit"
+	output := core.NewMountDump(mount, config)
 	output.Version = 1
-	output.Description = config.Description
-	output.Options = config.Options
-	output.Config = config.Config
 
 	keysPath = fmt.Sprintf("%skeys", mount)
 
@@ -65,7 +37,8 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 	if tErr != nil {
 		core.Logger.Error("cannot list transit keys",
 			"mount", mount, "err", tErr)
-	} else {
+		os.Exit(1)
+	} else if transitKeys != nil { // nil: the mount has no keys yet
 		munErr := core.MarshalUnmarshal(transitKeys.Data, &transitSecret)
 		if munErr != nil {
 			core.Logger.Error("json marshal/unmarshal failed", "err", munErr)
@@ -79,6 +52,11 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 			if rErr != nil {
 				core.Logger.Error("failed to read keys",
 					"key", rkey, "err", rErr)
+				os.Exit(1)
+			}
+			if readKey == nil {
+				core.Logger.Warn("transit key not found, skipping", "key", rkey)
+				continue
 			}
 
 			ukMunErr := core.MarshalUnmarshal(readKey.Data, &transitKeyOptions)
@@ -94,6 +72,11 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 				if bErr != nil {
 					core.Logger.Error("failed to backup key",
 						"key", k, "err", bErr)
+					os.Exit(1)
+				}
+				if backupKey == nil {
+					core.Logger.Warn("transit key not found, skipping", "key", bkey)
+					continue
 				}
 
 				bMunErr := core.MarshalUnmarshal(backupKey.Data, &keyBackup)
@@ -104,7 +87,7 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 
 				outputPath.Secrets = append(outputPath.Secrets, keyBackup)
 			} else {
-				core.Logger.Warn("transit key is not allowed to backed up",
+				core.Logger.Warn("transit key does not allow backups, skipping it",
 					"mount", mount, "key", k)
 			}
 
@@ -116,7 +99,7 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 	return output
 }
 
-func RestoreTransitKeys(client *vault.Client, mount string, path string, key map[string]interface{}) {
+func RestoreTransitKeys(client *vault.Client, mount string, path string, key map[string]interface{}) error {
 	var payload = make(map[string]interface{})
 	var keyPath string
 
@@ -127,6 +110,14 @@ func RestoreTransitKeys(client *vault.Client, mount string, path string, key map
 	}
 	keyPath = fmt.Sprintf("%srestore/%s", mount, path)
 
+	// Vault answers a restore over an existing key with a 500, which the
+	// client would retry for seconds, so check first
+	if existing, err := client.Logical().Read(fmt.Sprintf("%skeys/%s", mount, path)); err == nil && existing != nil {
+		err := fmt.Errorf("transit key %s%s already exists, not overwriting it", mount, path)
+		core.Logger.Error("failed to restore transit key", "path", keyPath, "err", err)
+		return err
+	}
+
 	_, wErr := client.Logical().Write(keyPath, payload)
 	if wErr != nil {
 		core.Logger.Error("failed to restore transit key",
@@ -134,18 +125,22 @@ func RestoreTransitKeys(client *vault.Client, mount string, path string, key map
 	} else {
 		core.Logger.Info("restored key", "mount", mount, "path", path)
 	}
+	return wErr
 }
 
-func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDump) {
+// RestoreTransitMount returns the errors of every key that failed.
+func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDump) error {
 	core.Logger.Debug("restoreTransitMount() called")
 	var secret map[string]interface{}
+	var errs []error
 
 	for _, p := range paths {
 		core.Logger.Info("restoring secret path",
 			"mount", mount, "path", p.Path)
 		for _, s := range p.Secrets {
 			secret = s.(map[string]interface{})
-			RestoreTransitKeys(client, mount, p.Path, secret)
+			errs = append(errs, RestoreTransitKeys(client, mount, p.Path, secret))
 		}
 	}
+	return errors.Join(errs...)
 }
