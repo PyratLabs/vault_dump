@@ -106,7 +106,6 @@ func restore(dumpIn core.VaultDump) {
 		core.Logger.Error("failed to create vault client", "err", err)
 		os.Exit(1)
 	}
-	core.Logger.Info("connected to vault", "VaultAddr", core.VaultAddr)
 
 	// compare with the address Authenticate resolved, which is what dump saved
 	if (dumpIn.Address != core.VaultAddr) && !core.IgnoreAddress {
@@ -118,9 +117,10 @@ func restore(dumpIn core.VaultDump) {
 
 	mountsList, err := client.Sys().ListMounts()
 	if err != nil {
-		core.Logger.Error("could not list mounts", "err", err)
+		core.Logger.Error("could not list mounts", "VaultAddr", core.VaultAddr, "err", err)
 		os.Exit(1)
 	}
+	core.Logger.Info("connected to vault", "VaultAddr", core.VaultAddr)
 
 	for _, m := range dumpIn.Mounts {
 		target, mountExists := mountsList[m.Mount]

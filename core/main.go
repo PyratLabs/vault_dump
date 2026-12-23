@@ -300,7 +300,9 @@ func Authenticate() (*vault.Client, error) {
 	// DefaultConfig brings retries on 5xx/429 and the VAULT_* TLS settings
 	config := vault.DefaultConfig()
 	config.Address = VaultAddr
-	config.Timeout = 10 * time.Second
+	if os.Getenv(vault.EnvVaultClientTimeout) == "" { // DefaultConfig has read it
+		config.Timeout = 10 * time.Second
+	}
 	client, err := vault.NewClient(config)
 	if err != nil {
 		return nil, err

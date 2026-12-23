@@ -80,8 +80,6 @@ func dump() ([]byte, summary) {
 	if err != nil {
 		core.Logger.Error("failed to create vault client", "err", err)
 		os.Exit(1)
-	} else {
-		core.Logger.Info("connected to vault", "VaultAddr", core.VaultAddr)
 	}
 
 	core.Logger.Debug("reading mounts")
@@ -91,9 +89,10 @@ func dump() ([]byte, summary) {
 	mounts, err := client.Sys().ListMounts()
 
 	if err != nil {
-		core.Logger.Error("could not read mounts", "err", err)
+		core.Logger.Error("could not read mounts", "VaultAddr", core.VaultAddr, "err", err)
 		os.Exit(1)
 	} else {
+		core.Logger.Info("connected to vault", "VaultAddr", core.VaultAddr)
 		for path, mount := range mounts {
 			core.Logger.Debug("mount found",
 				"path", path,
