@@ -2,7 +2,12 @@ package kv
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/PyratLabs/vault_dump/core"
@@ -143,5 +148,60 @@ func TestRestoreKvConfig(t *testing.T) {
 				t.Errorf("config written\n got: %v\nwant: %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// OpenBao has metadata_cas_required: a write must name the version it replaces.
+func TestRestoreSettingsSendsTheMetadataVersionWhenRequired(t *testing.T) {
+	const absent = -1
+	for current, want := range map[int]string{
+		absent: `{"cas_required":false,"custom_metadata":null,"delete_version_after":"0s","max_versions":3,"metadata_cas":0,"metadata_cas_required":true}`,
+		4:      `{"cas_required":false,"custom_metadata":null,"delete_version_after":"0s","max_versions":3,"metadata_cas":4,"metadata_cas_required":true}`,
+	} {
+		var written string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			switch {
+			case r.Method == http.MethodPut && !strings.Contains(string(body), `"metadata_cas"`):
+				w.WriteHeader(400)
+				io.WriteString(w, `{"errors":["metadata check-and-set parameter required for this call"]}`)
+			case r.Method == http.MethodPut:
+				written = string(body)
+				w.WriteHeader(204)
+			case current == absent:
+				w.WriteHeader(404)
+				io.WriteString(w, `{"errors":[]}`)
+			default:
+				fmt.Fprintf(w, `{"data":{"max_versions":9,"metadata_cas_required":true,"current_metadata_version":%d}}`, current)
+			}
+		}))
+		defer srv.Close()
+		client, err := vault.NewClient(&vault.Config{Address: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		core.OverwriteSettings = true
+		t.Cleanup(func() { core.OverwriteSettings = false })
+
+		err = restoreSettings(client, "kv/metadata/app", "kv/app", &core.KvSettings{MaxVersions: 3, MetadataCasRequired: true}, false, true, nil)
+		if err != nil || written != want {
+			t.Errorf("version %d: %v\n got: %s\nwant: %s", current, err, written, want)
+		}
+	}
+}
+
+// Replacing it with the default must turn it off, not leave it as it is.
+func TestRestoreSettingsTurnsMetadataCasRequiredOff(t *testing.T) {
+	client, writes := fakeVault(t, map[string]reply{
+		"GET /v1/kv/config": {200, `{"data":{"max_versions":0,"metadata_cas_required":true}}`},
+		"PUT /v1/kv/config": {204, ``},
+	})
+	core.OverwriteSettings = true
+	t.Cleanup(func() { core.OverwriteSettings = false })
+	if err := restoreSettings(client, "kv/config", "kv/", &core.KvSettings{}, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := writes.Load("/v1/kv/config"); got != `{"cas_required":false,"delete_version_after":"0s","max_versions":0,"metadata_cas_required":false}` {
+		t.Errorf("config written: %v", got)
 	}
 }

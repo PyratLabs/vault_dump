@@ -60,6 +60,9 @@ jobs:
           COVERAGE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: just coverage
 
+      - name: Run dump/restore against an OpenBao container
+        run: just server=openbao e2e
+
       - name: Coverage summary
         if: always() && hashFiles('build/coverage/coverage.md') != ''
         run: cat build/coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"

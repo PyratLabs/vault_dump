@@ -2,7 +2,9 @@ package kv
 
 import (
 	"cmp"
+	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/PyratLabs/vault_dump/core"
 
@@ -29,6 +31,19 @@ func readSettings(client *vault.Client, apiPath string) (*core.KvSettings, error
 	return &s, nil
 }
 
+// currentMetadataVersion returns the number a write of the metadata replaces in
+// OpenBao; 0 means there is no such secret.
+func currentMetadataVersion(client *vault.Client, apiPath string) (interface{}, error) {
+	sec, err := client.Logical().Read(apiPath)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the current version, which metadata_cas_required needs: %w", err)
+	}
+	if sec == nil {
+		return 0, nil
+	}
+	return sec.Data["current_metadata_version"], nil
+}
+
 // dumpSettings adds path to the skipped list when its settings cannot be read:
 // a token that may only read the secrets still makes a dump of them.
 func dumpSettings(client *vault.Client, apiPath string, path string, skipped *[]string) *core.KvSettings {
@@ -52,9 +67,10 @@ func restoreSettings(client *vault.Client, apiPath string, path string, dumped *
 		return nil
 	}
 
+	var current *core.KvSettings
 	if !isNew {
-		current, err := readSettings(client, apiPath)
-		if err != nil {
+		var err error
+		if current, err = readSettings(client, apiPath); err != nil {
 			core.Logger.Error("cannot read settings to compare them", "path", path, "err", err)
 			return err
 		}
@@ -80,7 +96,17 @@ func restoreSettings(client *vault.Client, apiPath string, path string, dumped *
 	if isSecret {
 		payload["custom_metadata"] = dumped.CustomMetadata
 	}
-	if _, err := client.Logical().Write(apiPath, payload); err != nil {
+	if dumped.MetadataCasRequired || current != nil && current.MetadataCasRequired { // not known to Vault
+		payload["metadata_cas_required"] = dumped.MetadataCasRequired
+	}
+	_, err := client.Logical().Write(apiPath, payload)
+	// like cas_required for the value, see RestoreKvPath
+	if err != nil && strings.Contains(err.Error(), "metadata check-and-set parameter required") {
+		if payload["metadata_cas"], err = currentMetadataVersion(client, apiPath); err == nil {
+			_, err = client.Logical().Write(apiPath, payload)
+		}
+	}
+	if err != nil {
 		core.Logger.Error("failed to restore settings", "path", path, "err", err)
 		return err
 	}

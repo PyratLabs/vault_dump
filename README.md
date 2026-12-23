@@ -2,7 +2,7 @@
 
 ## Description
 
-Dumps and restores secrets from Hashicorp Vault into GPG2 or [age](https://age-encryption.org) encrypted JSON files.
+Dumps and restores secrets from Hashicorp Vault or [OpenBao](https://openbao.org) into GPG2 or [age](https://age-encryption.org) encrypted JSON files.
 
 ### Disclaimer
 
@@ -106,7 +106,8 @@ cannot read. Skipped items do not change the exit code.
 
 For KV v2 the dump has the latest version of each secret, not older ones, and
 the settings of the mount and of each secret: `max_versions`, `cas_required`,
-`delete_version_after` and `custom_metadata`. This needs read access to
+`delete_version_after`, `custom_metadata` and, with OpenBao,
+`metadata_cas_required`. This needs read access to
 `<mount>/config` and `<mount>/metadata/*`. Without it the secrets are still
 dumped, and what is missing is in the `skipped` list as `<path> (settings)`.
 
@@ -267,6 +268,31 @@ Use the paths that `inspect` shows, as often as you need:
   - `dump` reads only what is selected, so the token needs no access to the rest,
     except for `sys/mounts`. The dump records the `--path` values, and `inspect`
     shows them as `Only`, so that it is not taken for a full backup.
+
+### OpenBao
+
+`vault_dump` works the same with OpenBao, and is tested with it. It also reads
+OpenBao's `BAO_*` environment variables, such as `BAO_ADDR` and `BAO_TOKEN`. As
+with the `bao` command, they win over the `VAULT_*` variable of the same name.
+
+To move from Vault to OpenBao, or back, dump one and restore into the other:
+
+```bash
+VAULT_ADDR=https://vault.example.com:8200 ./vault_dump dump --file=move.json.asc \
+    --key=me.at.email.com.pub --sign-key=backup-host.asc
+```
+
+```bash
+BAO_ADDR=https://openbao.example.com:8200 ./vault_dump restore --file=move.json.asc \
+    --key=me@email.com.asc --verify-key=backup-host.pub \
+    --ignore-address --recreate-mounts --restore-policies --dry-run
+```
+
+Each needs a token for that server, for example in `VAULT_TOKEN` and `BAO_TOKEN`.
+Unset the `BAO_*` variables before you dump from Vault. If all looks right, run
+the restore again without `--dry-run`. What is not in a dump, such as auth methods
+and older versions of secrets, does not move. Vault does not have
+`metadata_cas_required` and ignores it.
 
 ### Using pipes
 
