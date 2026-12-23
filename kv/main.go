@@ -110,6 +110,10 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 		if v2 {
 			// "data" is null when the latest version is deleted
 			data, _ = readsec.Data["data"].(map[string]interface{})
+			if data == nil { // restoring it would write {} and bring it back
+				core.Logger.Warn("latest version is deleted, skipping", "path", readPath)
+				continue
+			}
 		}
 
 		outputPath.Path = secPath

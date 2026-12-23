@@ -122,6 +122,11 @@ $ ./vault_dump \
 Without `--verify-key`, a dump that is not signed (or signed by a key you did
 not pass) still restores, with a warning.
 
+`--verify-key` also checks that the signing key has not expired at the time of
+the restore, so a dump signed by a key that has expired since is refused. Use a
+signing key that does not expire, or extend it (`gpg --quick-set-expire`) and
+export its public key again before you restore.
+
 ### Container image
 
 You can download the container image from hub.docker.com:

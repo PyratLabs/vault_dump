@@ -89,6 +89,19 @@ func TestDumpKvMount(t *testing.T) {
 			wantVersion: 2,
 		},
 		{
+			name:    "v2 secret whose latest version is deleted is skipped, an empty one is kept",
+			mount:   "secret/",
+			options: v2,
+			routes: map[string]reply{
+				"LIST /v1/secret/metadata": {200, `{"data":{"keys":["gone","empty"]}}`},
+				// what Vault answers for a deleted latest version
+				"GET /v1/secret/data/gone":  {404, `{"data":{"data":null,"metadata":{"deletion_time":"2026-12-23T00:00:00Z","version":1}}}`},
+				"GET /v1/secret/data/empty": {200, `{"data":{"data":{},"metadata":{"version":1}}}`},
+			},
+			want:        map[string]map[string]string{"secret/empty": {}},
+			wantVersion: 2,
+		},
+		{
 			name:    "v1 mount with a folder",
 			mount:   "kv/",
 			options: map[string]string{"version": "1"},
