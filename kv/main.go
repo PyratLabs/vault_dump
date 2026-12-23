@@ -1,6 +1,7 @@
 package kv
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -165,6 +166,20 @@ func planKvPath(client *vault.Client, readPath string, path string, v2 bool, sec
 	return nil
 }
 
+// currentVersion returns the version number a KV v2 write replaces, which a
+// deleted latest version still has; 0 means there is no such secret.
+func currentVersion(client *vault.Client, readPath string) (interface{}, error) {
+	sec, err := client.Logical().Read(readPath)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the current version, which cas_required needs: %w", err)
+	}
+	if sec == nil {
+		return 0, nil
+	}
+	metadata, _ := sec.Data["metadata"].(map[string]interface{})
+	return metadata["version"], nil
+}
+
 func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, secrets []map[string]interface{}, plan *core.Plan) error {
 	var payload = make(map[string]interface{})
 	writePath := path
@@ -186,6 +201,15 @@ func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, sec
 	}
 
 	_, wErr := client.Logical().Write(writePath, payload)
+	// cas_required is set on the mount or the secret. Only read the version when
+	// Vault asks for it: other restores need no read access.
+	if v2 && wErr != nil && strings.Contains(wErr.Error(), "check-and-set parameter required") {
+		var version interface{}
+		if version, wErr = currentVersion(client, writePath); wErr == nil {
+			payload["options"] = map[string]interface{}{"cas": version}
+			_, wErr = client.Logical().Write(writePath, payload)
+		}
+	}
 	if wErr != nil {
 		core.Logger.Error("failed to restore secret",
 			"path", writePath, "err", wErr)

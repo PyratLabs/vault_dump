@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -242,6 +243,51 @@ func TestRestoreKvMountDryRun(t *testing.T) {
 				t.Errorf("a dry run wrote to %v: %v", path, body)
 				return true
 			})
+		})
+	}
+}
+
+func TestRestoreKvPathSendsTheVersionWhenVaultRequiresIt(t *testing.T) {
+	const denied = `{"errors":["permission denied"]}`
+	tests := []struct {
+		name    string
+		current reply // to reading the secret
+		want    string
+	}{
+		{"existing secret", reply{200, `{"data":{"data":{"a":"b"},"metadata":{"version":3}}}`}, `{"data":{"user":"app"},"options":{"cas":3}}`},
+		{"latest version deleted", reply{404, `{"data":{"data":null,"metadata":{"version":2}}}`}, `{"data":{"user":"app"},"options":{"cas":2}}`},
+		{"absent", reply{404, `{"errors":[]}`}, `{"data":{"user":"app"},"options":{"cas":0}}`},
+		{"not readable", reply{403, denied}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var written string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rep := tt.current
+				if r.Method == http.MethodPut {
+					body, _ := io.ReadAll(r.Body)
+					rep = reply{400, `{"errors":["check-and-set parameter required for this call"]}`}
+					if strings.Contains(string(body), `"cas"`) {
+						written = string(body)
+						rep = reply{200, `{"data":{"version":4}}`}
+					}
+				}
+				w.WriteHeader(rep.code)
+				io.WriteString(w, rep.body)
+			}))
+			defer srv.Close()
+			client, err := vault.NewClient(&vault.Config{Address: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = RestoreKvPath(client, "secret/", "secret/db", true, []map[string]interface{}{{"key": "user", "value": "app"}}, nil)
+			if (err == nil) != (tt.want != "") {
+				t.Errorf("err: %v", err)
+			}
+			if written != tt.want {
+				t.Errorf("written\n got: %s\nwant: %s", written, tt.want)
+			}
 		})
 	}
 }

@@ -144,13 +144,16 @@ compares it with Vault and writes nothing:
     Overwriting a secret is not a failure.
   - The token needs read access to the secrets and transit keys. What it cannot
     read is in the `failed` list, because it cannot be compared.
-  - It does not check write permissions or KV v2 `cas_required`, and Vault can
-    change between the dry run and the restore.
+  - It does not check write permissions, and Vault can change between the dry run
+    and the restore.
 
 The restore ends with a summary too. If a mount, secret or transit key could not
 be restored it is in the `failed` list and the exit code is 1. This includes
 mounts that do not exist when `--recreate-mounts` is not used, and mounts that
 have another type than in the dump; the other mounts are still restored.
+
+KV v2 secrets with `cas_required` (set on the mount or the secret) are restored
+too, but the token then also needs read access to them.
 
 Without `--verify-key`, a dump that is not signed (or signed by a key you did
 not pass) still restores, with a warning.

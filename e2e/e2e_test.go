@@ -155,6 +155,9 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("a dry run wrote a new kv v2 version: %v", v)
 	}
 
+	// from here on Vault refuses a kv v2 write that does not name the version it replaces
+	write(t, client, "e2e/apps/config", map[string]interface{}{"cas_required": true})
+
 	// Vault refuses to restore a transit key that already exists: restore must say so.
 	// The unsigned dump without --verify-key is how every older dump restores: it must
 	// get past decryption with a warning to reach that error.
@@ -163,6 +166,9 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("second restore over the existing transit key exited 0:\n%s", existing)
 	}
 	assertContains(t, string(existing), "already exists", "secrets=2 transit_keys=0", `failed=["e2e-transit/k1"]`)
+	if v := read(t, client, "e2e/apps/metadata/db/primary").Data["current_version"]; v != json.Number("2") {
+		t.Errorf("restoring with cas_required should write version 2, got %v", v)
+	}
 
 	// a mount of another type is in the way: do not write secrets into it
 	unmountAll(client)
