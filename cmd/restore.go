@@ -74,11 +74,17 @@ func init() {
 	restoreCmd.PersistentFlags().BoolVarP(&core.RecreateMount,
 		"recreate-mounts", "r", false,
 		"re-create mounts if they are not present")
+
+	restoreCmd.PersistentFlags().BoolVar(&core.DryRun, "dry-run", false,
+		"show what would be created or overwritten, without writing to Vault")
 }
 
 func restore(dump []byte) {
 	var dumpIn core.VaultDump
 	var sum summary
+	if core.DryRun {
+		sum.plan = &core.Plan{}
+	}
 
 	core.Logger.Debug("restore() called")
 	core.Logger.Debug("unmarshal of dump started")
@@ -113,9 +119,12 @@ func restore(dump []byte) {
 	}
 
 	for _, m := range dumpIn.Mounts {
-		_, mountExists := mountsList[m.Mount]
+		target, mountExists := mountsList[m.Mount]
 		core.Logger.Debug("searching for mount", "mount", m.Mount,
 			"found", mountExists)
+		if sum.plan != nil {
+			sum.plan.NewMount = !mountExists
+		}
 
 		if !mountExists {
 			if core.RecreateMount {
@@ -124,13 +133,16 @@ func restore(dump []byte) {
 						"type", m.Type, "version", m.Version)
 					os.Exit(1)
 				}
-				core.Logger.Info("recreating mount", "mount", m.Mount,
-					"type", m.Type, "options", m.Options)
-				if mErr := core.CreateMount(client, m); mErr != nil {
+				if sum.plan != nil {
+					core.Logger.Info("would create mount", "mount", m.Mount, "type", m.Type)
+				} else if mErr := core.CreateMount(client, m); mErr != nil {
 					core.Logger.Error("could not recreate mount, skipping it",
 						"mount", m.Mount, "err", mErr)
 					sum.failed = append(sum.failed, m.Mount)
 					continue
+				} else {
+					core.Logger.Info("recreated mount", "mount", m.Mount,
+						"type", m.Type, "options", m.Options)
 				}
 			} else {
 				core.Logger.Error("could not find mount point, use --recreate-mounts to create it",
@@ -138,9 +150,16 @@ func restore(dump []byte) {
 				sum.failed = append(sum.failed, m.Mount)
 				continue
 			}
+		} else if target.Type != m.Type {
+			core.Logger.Error("mount has another type than in the dump, not restoring into it",
+				"mount", m.Mount, "type", target.Type, "dump type", m.Type)
+			sum.failed = append(sum.failed, m.Mount)
+			continue
 		}
 
-		core.Logger.Info("restoring mount point", "mount", m.Mount)
+		if sum.plan == nil {
+			core.Logger.Info("restoring mount point", "mount", m.Mount)
+		}
 		var failed, skipped []string
 		switch m.Type {
 		case "kv":
@@ -148,14 +167,14 @@ func restore(dump []byte) {
 			// write in the KV version of the mount that exists now; a
 			// mount recreated above has the dump's options
 			options := m.Options
-			if target, ok := mountsList[m.Mount]; ok {
+			if mountExists {
 				options = target.Options
 			}
-			failed = kv.RestoreKvMount(client, m.Mount, options, m.Paths)
+			failed = kv.RestoreKvMount(client, m.Mount, options, m.Paths, sum.plan)
 			sum.secrets += len(m.Paths) - len(failed)
 		case "transit":
 			core.Logger.Debug("mount is a transit", "mount", m.Mount)
-			failed, skipped = transit.RestoreTransitMount(client, m.Mount, m.Paths)
+			failed, skipped = transit.RestoreTransitMount(client, m.Mount, m.Paths, sum.plan)
 			sum.transitKeys += len(m.Paths) - len(failed) - len(skipped)
 		default:
 			core.Logger.Warn("unsupported mount type", "type", m.Type)
@@ -167,6 +186,13 @@ func restore(dump []byte) {
 		sum.skipped = append(sum.skipped, skipped...)
 	}
 
+	if sum.plan != nil {
+		sum.log("dry run summary, nothing was written")
+		if len(sum.failed) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
 	sum.log("restore summary")
 	if len(sum.failed) > 0 {
 		core.Logger.Error("restore incomplete: some mounts or secrets failed, see the errors above")

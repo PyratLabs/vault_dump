@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -174,7 +175,7 @@ func TestRestoreKvPathKeepsNonStringValues(t *testing.T) {
 	RestoreKvPath(client, "apps/prod/", "apps/prod/db", true, []map[string]interface{}{
 		{"key": "user", "value": "app"},
 		{"key": "port", "value": json.Number("5432")},
-	})
+	}, nil)
 
 	got, _ := writes.Load("/v1/apps/prod/data/db")
 	if want := `{"data":{"port":5432,"user":"app"}}`; got != want {
@@ -190,12 +191,103 @@ func TestRestoreKvMountReportsFailedV1WriteWithoutRetryUnderData(t *testing.T) {
 
 	failed := RestoreKvMount(client, "kv/", map[string]string{"version": "1"}, []core.PathDump{
 		{Path: "kv/app", Secrets: []interface{}{map[string]interface{}{"key": "pass", "value": "x"}}},
-	})
+	}, nil)
 
 	if !reflect.DeepEqual(failed, []string{"kv/app"}) {
 		t.Errorf("a failed write must be returned so restore can exit 1, got %v", failed)
 	}
 	if got, ok := writes.Load("/v1/kv/data/app"); ok {
 		t.Errorf("wrote a stray secret at kv/data/app: %v", got)
+	}
+}
+
+func TestRestoreKvMountDryRun(t *testing.T) {
+	const same, other = `{"port":5432,"user":"app"}`, `{"port":5433,"user":"app"}`
+	v1, v2 := map[string]string{"version": "1"}, map[string]string{"version": "2"}
+	tests := []struct {
+		name     string
+		options  map[string]string
+		route    string
+		reply    reply
+		newMount bool
+		want     core.Plan
+		failed   []string
+	}{
+		{name: "v1 absent", options: v1, want: core.Plan{Create: 1}},
+		{name: "v1 same", options: v1, route: "GET /v1/kv/app", reply: reply{200, `{"data":` + same + `}`}, want: core.Plan{Unchanged: 1}},
+		{name: "v1 different", options: v1, route: "GET /v1/kv/app", reply: reply{200, `{"data":` + other + `}`}, want: core.Plan{Overwrite: 1}},
+		{name: "v2 absent", options: v2, want: core.Plan{Create: 1}},
+		{name: "v2 same", options: v2, route: "GET /v1/kv/data/app", reply: reply{200, `{"data":{"data":` + same + `}}`}, want: core.Plan{Unchanged: 1}},
+		{name: "v2 different", options: v2, route: "GET /v1/kv/data/app", reply: reply{200, `{"data":{"data":` + other + `}}`}, want: core.Plan{Overwrite: 1}},
+		{name: "v2 latest version deleted", options: v2, route: "GET /v1/kv/data/app", reply: reply{404, `{"data":{"data":null,"metadata":{"version":1}}}`}, want: core.Plan{Create: 1}},
+		{name: "not readable", options: v2, route: "GET /v1/kv/data/app", reply: reply{403, `{"errors":["permission denied"]}`}, failed: []string{"kv/app"}},
+		// the mount does not exist yet, so whatever answers there is not it
+		{name: "new mount", options: v1, route: "GET /v1/kv/app", reply: reply{200, `{"data":` + other + `}`}, newMount: true, want: core.Plan{Create: 1, NewMount: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, writes := fakeVault(t, map[string]reply{tt.route: tt.reply})
+			plan := core.Plan{NewMount: tt.newMount}
+			failed := RestoreKvMount(client, "kv/", tt.options, []core.PathDump{{Path: "kv/app", Secrets: []interface{}{
+				map[string]interface{}{"key": "user", "value": "app"},
+				map[string]interface{}{"key": "port", "value": json.Number("5432")},
+			}}}, &plan)
+
+			if plan != tt.want {
+				t.Errorf("plan: got %+v, want %+v", plan, tt.want)
+			}
+			if !reflect.DeepEqual(failed, tt.failed) {
+				t.Errorf("failed: got %v, want %v", failed, tt.failed)
+			}
+			writes.Range(func(path, body any) bool {
+				t.Errorf("a dry run wrote to %v: %v", path, body)
+				return true
+			})
+		})
+	}
+}
+
+func TestRestoreKvPathSendsTheVersionWhenVaultRequiresIt(t *testing.T) {
+	const denied = `{"errors":["permission denied"]}`
+	tests := []struct {
+		name    string
+		current reply // to reading the secret
+		want    string
+	}{
+		{"existing secret", reply{200, `{"data":{"data":{"a":"b"},"metadata":{"version":3}}}`}, `{"data":{"user":"app"},"options":{"cas":3}}`},
+		{"latest version deleted", reply{404, `{"data":{"data":null,"metadata":{"version":2}}}`}, `{"data":{"user":"app"},"options":{"cas":2}}`},
+		{"absent", reply{404, `{"errors":[]}`}, `{"data":{"user":"app"},"options":{"cas":0}}`},
+		{"not readable", reply{403, denied}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var written string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rep := tt.current
+				if r.Method == http.MethodPut {
+					body, _ := io.ReadAll(r.Body)
+					rep = reply{400, `{"errors":["check-and-set parameter required for this call"]}`}
+					if strings.Contains(string(body), `"cas"`) {
+						written = string(body)
+						rep = reply{200, `{"data":{"version":4}}`}
+					}
+				}
+				w.WriteHeader(rep.code)
+				io.WriteString(w, rep.body)
+			}))
+			defer srv.Close()
+			client, err := vault.NewClient(&vault.Config{Address: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = RestoreKvPath(client, "secret/", "secret/db", true, []map[string]interface{}{{"key": "user", "value": "app"}}, nil)
+			if (err == nil) != (tt.want != "") {
+				t.Errorf("err: %v", err)
+			}
+			if written != tt.want {
+				t.Errorf("written\n got: %s\nwant: %s", written, tt.want)
+			}
+		})
 	}
 }

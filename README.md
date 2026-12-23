@@ -128,10 +128,32 @@ $ ./vault_dump \
     --recreate-mounts # attempts to re-create mounts from a dump.
 ```
 
+To see what a restore would do first, add `--dry-run`. It decrypts the dump,
+compares it with Vault and writes nothing:
+
+```text
+[INFO]  would create secret: path=team/api
+[WARN]  would overwrite secret with a different value: path=apps/db
+[ERROR] transit key already exists, restore would fail: path=transit/k1
+[ERROR] dry run summary, nothing was written: mounts=3 create=14 overwrite=1 unchanged=27 failed=["transit/k1"]
+```
+
+  - Paths are shown, values never are. `create`, `overwrite` and `unchanged`
+    count secrets and transit keys.
+  - The exit code is 1 if it finds something a restore would fail on.
+    Overwriting a secret is not a failure.
+  - The token needs read access to the secrets and transit keys. What it cannot
+    read is in the `failed` list, because it cannot be compared.
+  - It does not check write permissions, and Vault can change between the dry run
+    and the restore.
+
 The restore ends with a summary too. If a mount, secret or transit key could not
 be restored it is in the `failed` list and the exit code is 1. This includes
-mounts that do not exist when `--recreate-mounts` is not used; the other mounts
-are still restored.
+mounts that do not exist when `--recreate-mounts` is not used, and mounts that
+have another type than in the dump; the other mounts are still restored.
+
+KV v2 secrets with `cas_required` (set on the mount or the secret) are restored
+too, but the token then also needs read access to them.
 
 Without `--verify-key`, a dump that is not signed (or signed by a key you did
 not pass) still restores, with a warning.
