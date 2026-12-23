@@ -118,8 +118,24 @@ func writeReport(w io.Writer, dump core.VaultDump, signature string) {
 	if len(core.Paths) > 0 {
 		fmt.Fprintf(w, "Showing:    %s\n", printableList(core.Paths))
 	}
-	fmt.Fprintf(w, "Contents:   %s, %s, %s\n\n", count(len(dump.Mounts), "mount"), count(secrets, "secret"), count(keys, "transit key"))
-	fmt.Fprintf(w, "%s\nNot in this dump:", list.String())
+	fmt.Fprintf(w, "Contents:   %s, %s, %s", count(len(dump.Mounts), "mount"), count(secrets, "secret"), count(keys, "transit key"))
+	if n := len(dump.Policies); n == 1 {
+		fmt.Fprint(w, ", 1 policy")
+	} else if n > 1 {
+		fmt.Fprintf(w, ", %d policies", n)
+	}
+	if len(dump.Policies) > 0 {
+		var paths []string
+		for _, p := range dump.Policies {
+			paths = append(paths, printable(core.PolicyPath+p.Name))
+		}
+		fmt.Fprintf(&list, "policies (%d)\n", len(paths))
+		writePaths(&list, paths)
+	} else if dump.Skipped != nil && len(dump.Only) == 0 && len(core.Paths) == 0 && !slices.Contains(dump.Skipped, core.PolicyPath) {
+		// every Vault has policies, so this dump was made before they were included
+		dump.Skipped = append(dump.Skipped, core.PolicyPath+" (the dump was made with v0.8.0 or older)")
+	}
+	fmt.Fprintf(w, "\n\n%s\nNot in this dump:", list.String())
 	switch {
 	case dump.Skipped == nil:
 		fmt.Fprintln(w, " not recorded, the dump was made with v0.6.0 or older")

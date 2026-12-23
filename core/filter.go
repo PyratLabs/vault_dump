@@ -7,8 +7,8 @@ import (
 )
 
 // PathUsage is the help text of --path, which every command has.
-const PathUsage = "only this secret or transit key, e.g. apps/db, or with a / at the end\n" +
-	"everything in this folder or mount, e.g. apps/ (can be repeated)"
+const PathUsage = "only this secret, transit key or policy, e.g. apps/db, or with a / at the\n" +
+	"end everything in this folder or mount, e.g. apps/ (can be repeated)"
 
 // covers reports whether a filter selects path. A filter ending in / selects
 // everything below it: apps/db and apps/db/ can both exist and are different.
@@ -18,10 +18,15 @@ func covers(filter []string, path string) bool {
 	})
 }
 
+// IsSelected reports whether --path selects path; without --path everything is.
+func IsSelected(path string) bool {
+	return len(Paths) == 0 || covers(Paths, path)
+}
+
 // Select returns what --path selects in a mount: all of it, or some paths, which
 // are folders when they end in /. Neither means nothing.
 func Select(mount string) (whole bool, paths []string) {
-	if len(Paths) == 0 || covers(Paths, mount) {
+	if IsSelected(mount) {
 		return true, nil
 	}
 	for _, f := range Paths {
@@ -49,7 +54,7 @@ func CheckPaths(d VaultDump) error {
 			return covers(filter, m.Mount) || slices.ContainsFunc(m.Paths, func(p PathDump) bool {
 				return covers(filter, fullPath(m, p))
 			})
-		}) {
+		}) && !slices.ContainsFunc(d.Policies, func(p Policy) bool { return covers(filter, PolicyPath+p.Name) }) {
 			hint := ""
 			if !strings.HasSuffix(f, "/") {
 				hint = ", to select a folder or mount end it with a /"
@@ -80,6 +85,7 @@ func FilterDump(d *VaultDump) error {
 		mounts = append(mounts, m)
 	}
 	d.Mounts = mounts
+	d.Policies = slices.DeleteFunc(d.Policies, func(p Policy) bool { return !IsSelected(PolicyPath + p.Name) })
 
 	if len(Paths) > 0 {
 		d.Skipped = slices.DeleteFunc(d.Skipped, func(s string) bool {
