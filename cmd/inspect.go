@@ -39,6 +39,17 @@ func init() {
 
 	inspectCmd.PersistentFlags().StringVar(&core.VerifyKey, "verify-key", "",
 		"gpg public key the dump must be signed with, also for age (see dump --sign-key)")
+
+	inspectCmd.PersistentFlags().StringArrayVar(&core.Paths, "path", nil, core.PathUsage)
+}
+
+// printableList is for the values of --path.
+func printableList(paths []string) string {
+	var out []string
+	for _, p := range paths {
+		out = append(out, printable(p))
+	}
+	return strings.Join(out, ", ")
 }
 
 func runInspect() {
@@ -102,6 +113,12 @@ func writeReport(w io.Writer, dump core.VaultDump, signature string) {
 	fmt.Fprintf(w, "Created:    %s\n", time.Unix(dump.Timestamp, 0).UTC().Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(w, "Vault:      %s\n", printable(dump.Address))
 	fmt.Fprintf(w, "Signature:  %s\n", signature)
+	if len(dump.Only) > 0 { // a partial dump, not a full backup
+		fmt.Fprintf(w, "Only:       %s\n", printableList(dump.Only))
+	}
+	if len(core.Paths) > 0 {
+		fmt.Fprintf(w, "Showing:    %s\n", printableList(core.Paths))
+	}
 	fmt.Fprintf(w, "Contents:   %s, %s, %s\n\n", count(len(dump.Mounts), "mount"), count(secrets, "secret"), count(keys, "transit key"))
 	fmt.Fprintf(w, "%s\nNot in this dump:", list.String())
 	switch {

@@ -222,6 +222,25 @@ the restore, so a dump signed by a key that has expired since is refused. Use a
 signing key that does not expire, or extend it (`gpg --quick-set-expire`) and
 export its public key again before you restore.
 
+### Selecting secrets
+
+`--path` limits `dump`, `restore` and `inspect` to some secrets or transit keys.
+Use the paths that `inspect` shows, as often as you need:
+
+```bash
+./vault_dump restore --file="somedump.json.asc" --key=me@email.com.asc \
+    --path=apps/db --path=apps/team/ --dry-run
+```
+
+  - `apps/db` is one secret and `transit/k1` one transit key. With a `/` at the
+    end it is everything in a folder (`apps/team/`) or mount (`apps/`).
+  - If a `--path` matches nothing, the exit code is 1 and nothing is written.
+  - `restore` ignores all other mounts. It changes the settings of a mount that
+    already exists only if the whole mount is selected and in the dump.
+  - `dump` reads only what is selected, so the token needs no access to the rest,
+    except for `sys/mounts`. The dump records the `--path` values, and `inspect`
+    shows them as `Only`, so that it is not taken for a full backup.
+
 ### Using age keys
 
 `--key` also takes [age](https://age-encryption.org) key files, for `dump` and

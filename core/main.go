@@ -32,6 +32,7 @@ var (
 	LogFmt            bool
 	Logger            hclog.Logger
 	OutFile           string
+	Paths             []string // --path, empty means everything
 	RecreateMount     bool
 	SignKey           string
 	VaultAddr         string
@@ -69,6 +70,8 @@ type MountDump struct {
 	Paths                 []PathDump  `json:"paths"`
 	// what could not be dumped; the file has it for all mounts, in VaultDump
 	Skipped []string `json:"-"`
+	// only some of its paths are selected or in the dump, set by FilterDump
+	Partial bool `json:"-"`
 }
 
 // NewMountDump starts the dump of a mount with what sys/mounts reports about it.
@@ -98,6 +101,8 @@ type VaultDump struct {
 	Mounts    []MountDump `json:"mounts"`
 	// paths that could not be dumped; nil means not recorded, as up to v0.6.0
 	Skipped []string `json:"skipped"`
+	// the --path filter of a partial dump
+	Only []string `json:"only,omitempty"`
 }
 
 // MarshalUnmarshal copies data into structure, which must be a pointer, via JSON.

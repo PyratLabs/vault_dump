@@ -291,3 +291,24 @@ func TestRestoreKvPathSendsTheVersionWhenVaultRequiresIt(t *testing.T) {
 		})
 	}
 }
+
+func TestDumpKvMountReadsOnlySelectedPaths(t *testing.T) {
+	core.Paths = []string{"apps/team/", "apps/team/api", "apps/db", "other/x"}
+	t.Cleanup(func() { core.Paths = nil })
+	secret := reply{200, `{"data":{"data":{},"metadata":{"version":1}}}`}
+	client, _ := fakeVault(t, map[string]reply{
+		"LIST /v1/apps/metadata":      {500, `{"errors":["listed the whole mount"]}`},
+		"LIST /v1/apps/metadata/team": {200, `{"data":{"keys":["api","web"]}}`},
+		"GET /v1/apps/data/team/api":  secret,
+		"GET /v1/apps/data/team/web":  secret,
+		"GET /v1/apps/data/db":        secret,
+	})
+	out := DumpKvMount(client, "apps/", &vault.MountOutput{Type: "kv", Options: map[string]string{"version": "2"}})
+	var got []string
+	for _, p := range out.Paths {
+		got = append(got, p.Path)
+	}
+	if want := []string{"apps/db", "apps/team/api", "apps/team/web"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

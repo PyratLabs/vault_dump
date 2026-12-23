@@ -75,6 +75,8 @@ func init() {
 		"recreate-mounts", "r", false,
 		"re-create mounts if they are not present")
 
+	restoreCmd.PersistentFlags().StringArrayVar(&core.Paths, "path", nil, core.PathUsage)
+
 	restoreCmd.PersistentFlags().BoolVar(&core.DryRun, "dry-run", false,
 		"show what would be created or overwritten, without writing to Vault")
 
@@ -173,7 +175,9 @@ func restore(dumpIn core.VaultDump) {
 			if mountExists {
 				options = target.Options
 			}
-			if err := kv.RestoreKvConfig(client, m.Mount, options, m.KvConfig, !mountExists, sum.plan); err != nil {
+			if mountExists && m.Partial {
+				core.Logger.Debug("only part of the mount is restored, keeping its settings", "mount", m.Mount)
+			} else if err := kv.RestoreKvConfig(client, m.Mount, options, m.KvConfig, !mountExists, sum.plan); err != nil {
 				sum.failed = append(sum.failed, m.Mount+" (settings)")
 			}
 			failed = kv.RestoreKvMount(client, m.Mount, options, m.Paths, sum.plan)
@@ -306,6 +310,10 @@ func openDump() (core.VaultDump, *crypto.SignatureVerificationError) {
 	dump, err := parseDump(dumpContent)
 	if err != nil {
 		core.Logger.Error("failed to unmarshal dump", "err", err)
+		os.Exit(1)
+	}
+	if err := core.FilterDump(&dump); err != nil {
+		core.Logger.Error("cannot select from the dump", "file", core.InFile, "err", err)
 		os.Exit(1)
 	}
 	return dump, unverified

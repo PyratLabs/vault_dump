@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/PyratLabs/vault_dump/core"
@@ -87,7 +88,22 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 		output.KvConfig = dumpSettings(client, mount+"config", mount, &output.Skipped)
 	}
 
-	secList := ListKvSecrets(client, mount, mount, v2)
+	var secList []string
+	whole, selected := core.Select(mount)
+	if whole {
+		selected = []string{mount}
+	}
+	for _, p := range selected { // list only what is needed: a token may not list the mount
+		if strings.HasSuffix(p, "/") {
+			secList = append(secList, ListKvSecrets(client, mount, p, v2)...)
+		} else {
+			secList = append(secList, p)
+		}
+	}
+	if !whole { // a secret can be selected twice, also by its folder
+		slices.Sort(secList)
+		secList = slices.Compact(secList)
+	}
 
 	core.Logger.Debug("secrets list generated", "secList", secList)
 
