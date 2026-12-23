@@ -67,7 +67,7 @@ type MountDump struct {
 	ExternalEntropyAccess bool        `json:"external_entropy_access"`
 	KvConfig              *KvSettings `json:"kv_config,omitempty"` // KV v2 only
 	Paths                 []PathDump  `json:"paths"`
-	// what could not be dumped, for the summary; not part of the file
+	// what could not be dumped; the file has it for all mounts, in VaultDump
 	Skipped []string `json:"-"`
 }
 
@@ -96,6 +96,8 @@ type VaultDump struct {
 	Timestamp int64       `json:"timestamp"`
 	Address   string      `json:"address"`
 	Mounts    []MountDump `json:"mounts"`
+	// paths that could not be dumped; nil means not recorded, as up to v0.6.0
+	Skipped []string `json:"skipped"`
 }
 
 // MarshalUnmarshal copies data into structure, which must be a pointer, via JSON.

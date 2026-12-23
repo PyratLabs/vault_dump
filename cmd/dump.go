@@ -125,6 +125,7 @@ func dump() ([]byte, summary) {
 		}
 	}
 	sum.mounts = len(dumpOut.Mounts)
+	dumpOut.Skipped = append([]string{}, sum.skipped...) // not nil: it is recorded
 
 	jsonOut, err := json.Marshal(dumpOut)
 	if err != nil {
