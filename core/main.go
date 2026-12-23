@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	EPassPhrase string = os.Getenv("VAULT_DUMP_PASSPHRASE")
-	EVaultAddr  string = os.Getenv("VAULT_ADDR")
-	EVaultToken string = os.Getenv("VAULT_TOKEN")
+	// from the environment, see env.go
+	EPassPhrase string
+	EVaultAddr  string
+	EVaultToken string
 
 	Debug  bool
 	DryRun bool
@@ -59,6 +60,8 @@ type KvSettings struct {
 	CasRequired        bool              `json:"cas_required,omitempty"`
 	DeleteVersionAfter string            `json:"delete_version_after,omitempty"`
 	CustomMetadata     map[string]string `json:"custom_metadata,omitempty"` // secrets only
+	// OpenBao only
+	MetadataCasRequired bool `json:"metadata_cas_required,omitempty"`
 }
 
 type MountDump struct {

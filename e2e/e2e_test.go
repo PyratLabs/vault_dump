@@ -59,9 +59,19 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		})
 		return err
 	})
-	write(t, client, "e2e/apps/config", map[string]interface{}{"max_versions": 7, "delete_version_after": "768h"})
-	write(t, client, "e2e/apps/metadata/db/primary", map[string]interface{}{
-		"max_versions": 3, "cas_required": true, "custom_metadata": map[string]string{"owner": "db-team"}})
+	// OpenBao has one more setting than Vault; here it is on for the whole mount
+	_, openBao := read(t, client, "e2e/apps/config").Data["metadata_cas_required"]
+	config := map[string]interface{}{"max_versions": 7, "delete_version_after": "768h"}
+	settings := map[string]interface{}{
+		"max_versions": 3, "cas_required": true, "custom_metadata": map[string]string{"owner": "db-team"}}
+	wantConfig := `{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7}`
+	if openBao {
+		config["metadata_cas_required"] = true
+		settings["metadata_cas"] = read(t, client, "e2e/apps/metadata/db/primary").Data["current_metadata_version"]
+		wantConfig = `{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7,"metadata_cas_required":true}`
+	}
+	write(t, client, "e2e/apps/config", config)
+	write(t, client, "e2e/apps/metadata/db/primary", settings)
 	write(t, client, "e2e-transit/keys/k1", map[string]interface{}{"exportable": true, "allow_plaintext_backup": true})
 	write(t, client, "e2e-transit/keys/nobackup", map[string]interface{}{})
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
@@ -206,6 +216,13 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("a failed dump should exit 1 and leave stdout empty, got %v:\n%s", err, stdout)
 	}
 
+	// OpenBao's own variables, which win over Vault's
+	bao := exec.Command(bin, "dump", "-k", "../test/jsmith.pub", "-f", filepath.Join(dir, "bao"))
+	bao.Env = append(os.Environ(), "BAO_ADDR="+os.Getenv("VAULT_ADDR"), "BAO_TOKEN="+client.Token(), "VAULT_ADDR=http://127.0.0.1:1", "VAULT_TOKEN=wrong")
+	if out, err := bao.CombinedOutput(); err != nil {
+		t.Errorf("dump with BAO_ADDR and BAO_TOKEN: %v:\n%s", err, out)
+	}
+
 	// Vault refuses this token: that is not a connection
 	for _, args := range [][]string{
 		{"dump", "-k", "../test/jsmith.pub", "-f", filepath.Join(dir, "refused")},
@@ -259,8 +276,7 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	assertJSON(t, "kv v2 secret", read(t, client, "e2e/apps/data/db/primary").Data["data"],
 		`{"port":5432,"tls":true,"user":"db"}`)
 
-	assertJSON(t, "kv v2 mount settings", read(t, client, "e2e/apps/config").Data,
-		`{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7}`)
+	assertJSON(t, "kv v2 mount settings", read(t, client, "e2e/apps/config").Data, wantConfig)
 	metadata := read(t, client, "e2e/apps/metadata/db/primary").Data
 	assertJSON(t, "kv v2 secret settings", []interface{}{metadata["max_versions"], metadata["cas_required"], metadata["custom_metadata"]},
 		`[3,true,{"owner":"db-team"}]`)
@@ -349,8 +365,7 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	if m, _ := client.Sys().ListMounts(); m["e2e/apps/"] == nil || m["e2e-kv1/"] != nil || m["e2e-transit/"] != nil {
 		t.Errorf("want only e2e/apps/ recreated, got %v", m)
 	}
-	assertJSON(t, "settings of a recreated mount", read(t, client, "e2e/apps/config").Data,
-		`{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7}`)
+	assertJSON(t, "settings of a recreated mount", read(t, client, "e2e/apps/config").Data, wantConfig)
 
 	// policies are only restored on request, and from a dump with a verified signature
 	restorePolicy := func(file string, args ...string) (string, error) {

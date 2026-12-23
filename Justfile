@@ -10,6 +10,10 @@ ldflags := "-X " + pkg + ".version=" + version + " -X " + pkg + ".gitHash=" + co
 engine := env("CONTAINER_ENGINE", `command -v podman >/dev/null 2>&1 && echo podman || echo docker`)
 # tag for readers, digest of the multi-arch index (amd64, arm64, 386) is what gets pulled
 vault_image := "docker.io/hashicorp/vault:2.2.3@sha256:df86384e9c87a4b5fdabfd7440a2f00ca5689cbc78742278d53900dec781bf0f"
+bao_image := "docker.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908"
+# what the e2e test runs against: `just server=openbao e2e`
+server := "vault"
+server_image := if server == "vault" { vault_image } else if server == "openbao" { bao_image } else { error("server must be vault or openbao") }
 vault_container := "vault-dump-e2e"
 vault_addr := "http://127.0.0.1:18200"
 
@@ -46,7 +50,7 @@ test:
     go vet ./...
     go test ./...
 
-# Run the dump/restore e2e test against a throwaway Vault (podman, else docker)
+# Run the dump/restore e2e test against a throwaway Vault or OpenBao (podman, else docker)
 e2e: vault-up
     #!/bin/sh
     trap '"{{ just_executable() }}" --justfile "{{ justfile() }}" vault-down' EXIT
@@ -92,10 +96,10 @@ coverage-comment pr:
         echo "created coverage comment"
     fi
 
-# Start a Vault dev server in a container on 127.0.0.1:18200
+# Start a Vault or OpenBao dev server in a container on 127.0.0.1:18200
 vault-up: vault-down
-    {{ engine }} run -d --name {{ vault_container }} -p 127.0.0.1:18200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=root -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 -e SKIP_SETCAP=true {{ vault_image }}
-    for i in $(seq 30); do curl -fs {{ vault_addr }}/v1/sys/health >/dev/null && exit 0; sleep 1; done; {{ engine }} logs {{ vault_container }}; echo "Vault did not start on {{ vault_addr }}" >&2; exit 1
+    {{ engine }} run -d --name {{ vault_container }} -p 127.0.0.1:18200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=root -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 -e BAO_DEV_ROOT_TOKEN_ID=root -e BAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200 -e SKIP_SETCAP=true {{ server_image }}
+    for i in $(seq 30); do curl -fs {{ vault_addr }}/v1/sys/health >/dev/null && exit 0; sleep 1; done; {{ engine }} logs {{ vault_container }}; echo "{{ server }} did not start on {{ vault_addr }}" >&2; exit 1
 
 # Remove the Vault container
 vault-down:
