@@ -96,3 +96,23 @@ func TestFilterDump(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterDumpPolicies(t *testing.T) {
+	for filter, want := range map[string]string{"": "a team/b", "sys/policies/acl/a": "a", "sys/policies/acl/team/": "team/b", "sys/policies/acl/": "a team/b", "apps/": ""} {
+		setPaths(t)
+		if filter != "" {
+			setPaths(t, filter)
+		}
+		d := VaultDump{Mounts: []MountDump{{Mount: "apps/", Type: "kv"}}, Policies: []Policy{{Name: "a"}, {Name: "team/b"}}}
+		if err := FilterDump(&d); err != nil {
+			t.Errorf("%q: %v", filter, err)
+		}
+		var got []string
+		for _, p := range d.Policies {
+			got = append(got, p.Name)
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("%q: got %q, want %q", filter, g, want)
+		}
+	}
+}

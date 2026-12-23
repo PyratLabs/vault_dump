@@ -32,9 +32,11 @@ var (
 	LogFmt            bool
 	Logger            hclog.Logger
 	OutFile           string
+	OverwritePolicies bool
 	PassFile          string
 	Paths             []string // --path, empty means everything
 	RecreateMount     bool
+	RestorePolicies   bool
 	SignKey           string
 	VaultAddr         string
 	VerifyKey         string
@@ -99,10 +101,19 @@ type Plan struct {
 	NewMount                     bool // the mount does not exist yet: nothing to compare with
 }
 
+// PolicyPath is where Vault has its ACL policies, also for --path.
+const PolicyPath = "sys/policies/acl/"
+
+type Policy struct {
+	Name   string `json:"name"`
+	Policy string `json:"policy"`
+}
+
 type VaultDump struct {
 	Timestamp int64       `json:"timestamp"`
 	Address   string      `json:"address"`
 	Mounts    []MountDump `json:"mounts"`
+	Policies  []Policy    `json:"policies,omitempty"` // absent up to v0.8.0
 	// paths that could not be dumped; nil means not recorded, as up to v0.6.0
 	Skipped []string `json:"skipped"`
 	// the --path filter of a partial dump

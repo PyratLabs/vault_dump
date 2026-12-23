@@ -41,6 +41,7 @@ import (
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	core "github.com/PyratLabs/vault_dump/core"
 	kv "github.com/PyratLabs/vault_dump/kv"
+	policy "github.com/PyratLabs/vault_dump/policy"
 	transit "github.com/PyratLabs/vault_dump/transit"
 	"github.com/spf13/cobra"
 )
@@ -129,6 +130,12 @@ func dump() ([]byte, summary) {
 		}
 	}
 	sum.mounts = len(dumpOut.Mounts)
+
+	policies, skipped := policy.Dump(client)
+	dumpOut.Policies = policies
+	sum.policies = len(policies)
+	sum.skipped = append(sum.skipped, skipped...)
+
 	dumpOut.Skipped = append([]string{}, sum.skipped...) // not nil: it is recorded
 	dumpOut.Only = core.Paths
 	if err := core.CheckPaths(dumpOut); err != nil {

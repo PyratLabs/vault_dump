@@ -16,6 +16,8 @@ backed up. Use this code at your own risk!
   - KV (v2)
   - Transit
 
+ACL policies are dumped too, see [Policies](#policies).
+
 ## Usage
 
 For help, run `./vault_dump --help`
@@ -56,7 +58,7 @@ To dump, you need to ensure you have the following:
     or `.vault-token` file in your home directory).
   - A GPG2 or age key that you have the private key for, you only need the public key
     to encrypt, however to decrypt you will need the corresponding private key.
-  - Permission to list and read secrets, sample policy below:
+  - Permission to list and read secrets and policies, sample policy below:
 
     ```hcl
     path "*" {
@@ -96,11 +98,11 @@ it (anyone with your public key can create a dump encrypted to you).
     --sign-key=backup-host.asc
 ```
 
-The dump ends with a summary: how many mounts, secrets and transit keys are in
-the file, and a `skipped` list of what is not. Check that list: it has mounts of
-unsupported types, KV v2 secrets whose latest version is deleted, and transit
-keys that do not have `allow_plaintext_backup` set. Skipped items do not change
-the exit code.
+The dump ends with a summary: how many mounts, secrets, transit keys and policies
+are in the file, and a `skipped` list of what is not. Check that list: it has
+mounts of unsupported types, KV v2 secrets whose latest version is deleted,
+transit keys that do not have `allow_plaintext_backup` set, and policies the token
+cannot read. Skipped items do not change the exit code.
 
 For KV v2 the dump has the latest version of each secret, not older ones, and
 the settings of the mount and of each secret: `max_versions`, `cas_required`,
@@ -125,13 +127,16 @@ shows paths only, never the content of a secret:
 Created:    2026-12-23 16:09:06 UTC
 Vault:      https://vault.example.com:8200
 Signature:  valid
-Contents:   2 mounts, 2 secrets, 1 transit key
+Contents:   2 mounts, 2 secrets, 1 transit key, 2 policies
 
 apps/ (kv v2, 2 secrets)
   apps/db
   apps/team/api
 transit/ (transit, 1 transit key)
   transit/k1
+policies (2)
+  sys/policies/acl/default
+  sys/policies/acl/team-app
 
 Not in this dump:
   transit/nobackup
@@ -184,7 +189,7 @@ compares it with Vault and writes nothing:
 ```
 
   - Paths are shown, values never are. `create`, `overwrite` and `unchanged`
-    count secrets and transit keys.
+    count secrets, transit keys and policies.
   - The exit code is 1 if it finds something a restore would fail on.
     Overwriting a secret is not a failure.
   - The token needs read access to the secrets and transit keys. What it cannot
@@ -219,9 +224,33 @@ the restore, so a dump signed by a key that has expired since is refused. Use a
 signing key that does not expire, or extend it (`gpg --quick-set-expire`) and
 export its public key again before you restore.
 
+### Policies
+
+`dump` includes all ACL policies except `root`. `restore` leaves policies alone
+unless you ask for them, because they decide who can access what:
+
+  - `--restore-policies` creates policies that do not exist. Existing ones that
+    differ are kept, with a warning.
+  - `--overwrite-policies` also replaces those that differ. You need it for a
+    `default` policy that you changed, because every new Vault has one.
+
+```bash
+./vault_dump restore --file="somedump.json.asc" --key=me@email.com.asc \
+    --verify-key=backup-host.pub --recreate-mounts --restore-policies --dry-run
+```
+
+  - :warning: Both need a dump with a verified signature. A changed policy applies
+    at once to every token that has it, and anyone with your public key can make a
+    dump, so a forged one could give away admin access.
+  - The token needs read, create and update access to `sys/policies/acl/*`.
+  - Who gets a policy (auth methods, roles and identity groups) is not in the dump,
+    and neither are password policies or the policy types of Vault Enterprise.
+  - Dumps made with v0.8.0 or older have no policies.
+
 ### Selecting secrets
 
-`--path` limits `dump`, `restore` and `inspect` to some secrets or transit keys.
+`--path` limits `dump`, `restore` and `inspect` to some secrets, transit keys or
+policies.
 Use the paths that `inspect` shows, as often as you need:
 
 ```bash
@@ -231,6 +260,7 @@ Use the paths that `inspect` shows, as often as you need:
 
   - `apps/db` is one secret and `transit/k1` one transit key. With a `/` at the
     end it is everything in a folder (`apps/team/`) or mount (`apps/`).
+  - `sys/policies/acl/team-app` is one policy, and `sys/policies/acl/` all of them.
   - If a `--path` matches nothing, the exit code is 1 and nothing is written.
   - `restore` ignores all other mounts. It changes the settings of a mount that
     already exists only if the whole mount is selected and in the dump.

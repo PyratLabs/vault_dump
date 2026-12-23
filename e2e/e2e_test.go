@@ -67,6 +67,11 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	ciphertext := write(t, client, "e2e-transit/encrypt/k1", map[string]interface{}{"plaintext": hello}).Data["ciphertext"]
 
+	const team, teamPath = "e2e-team/app", "sys/policies/acl/e2e-team/app"
+	const teamRules = "# team rules\npath \"e2e/apps/*\" {\n  capabilities = [\"read\"]\n}\n"
+	must(t, client.Sys().PutPolicy(team, teamRules))
+	t.Cleanup(func() { client.Sys().DeletePolicy(team); client.Sys().DeletePolicy("e2e-narrow") })
+
 	dir := t.TempDir()
 	dump := filepath.Join(dir, "dump.json.asc")
 	out := run(t, bin, "dump", "-k", "../test/jsmith.pub", "--sign-key", "../test/jsmith.asc", "-p", passphrase, "-f", dump)
@@ -106,7 +111,7 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		if !strings.HasPrefix(out, "Created: ") {
 			t.Errorf("inspect %s: stdout should only have the report:\n%s", name, out)
 		}
-		assertContains(t, out, tt.signature, "2 secrets, 1 transit key\n", "\n  e2e/apps/db/primary\n", "\n  e2e-transit/k1\n",
+		assertContains(t, out, tt.signature, "2 secrets, 1 transit key, ", "\n  e2e/apps/db/primary\n", "\n  e2e-transit/k1\n", "\n  "+teamPath+"\n",
 			"Not in this dump:\n  e2e-transit/nobackup\n")
 		if strings.Contains(out, "12345678901234567890") || strings.Contains(out, "port") {
 			t.Errorf("inspect %s printed secret content:\n%s", name, out)
@@ -346,6 +351,50 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	}
 	assertJSON(t, "settings of a recreated mount", read(t, client, "e2e/apps/config").Data,
 		`{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7}`)
+
+	// policies are only restored on request, and from a dump with a verified signature
+	restorePolicy := func(file string, args ...string) (string, error) {
+		args = append([]string{"restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", file, "--path", teamPath}, args...)
+		out, err := exec.Command(bin, args...).CombinedOutput()
+		return string(out), err
+	}
+	expectPolicy := func(when, want string) {
+		t.Helper()
+		if got, err := client.Sys().GetPolicy(team); err != nil || got != want {
+			t.Errorf("%s: policy is %q (err %v), want %q", when, got, err, want)
+		}
+	}
+	verify := []string{"--verify-key", "../test/jsmith.pub"}
+	must(t, client.Sys().DeletePolicy(team))
+	if out, err := restorePolicy(dump, verify...); err == nil {
+		t.Errorf("selecting a policy without --restore-policies exited 0:\n%s", out)
+	}
+	for _, flag := range []string{"--restore-policies", "--overwrite-policies"} {
+		out, err := restorePolicy(unsigned, flag)
+		if err == nil || strings.Contains(out, "connected to vault") {
+			t.Errorf("%s with an unsigned dump should be refused before using Vault, got %v:\n%s", flag, err, out)
+		}
+	}
+	if out, err = restorePolicy(dump, append(verify, "--restore-policies", "--dry-run")...); err != nil {
+		t.Errorf("dry run of a policy: %v:\n%s", err, out)
+	}
+	assertContains(t, out, "would create policy: path="+teamPath, "create=1 overwrite=0 unchanged=0")
+	expectPolicy("refused restores and a dry run", "")
+	if out, err = restorePolicy(dump, append(verify, "--restore-policies")...); err != nil {
+		t.Errorf("restoring a policy: %v:\n%s", err, out)
+	}
+	expectPolicy("--restore-policies", teamRules)
+	const changed = "path \"x\" { capabilities = [\"read\"] }"
+	must(t, client.Sys().PutPolicy(team, changed))
+	if out, err = restorePolicy(dump, append(verify, "--restore-policies")...); err != nil {
+		t.Errorf("keeping a changed policy: %v:\n%s", err, out)
+	}
+	assertContains(t, out, "policy differs from the dump, keeping it")
+	expectPolicy("--restore-policies over a changed policy", changed)
+	if out, err = restorePolicy(dump, append(verify, "--overwrite-policies")...); err != nil {
+		t.Errorf("replacing a policy: %v:\n%s", err, out)
+	}
+	expectPolicy("--overwrite-policies", teamRules)
 
 	// a mount of another type is in the way: do not write secrets into it
 	unmountAll(client)
