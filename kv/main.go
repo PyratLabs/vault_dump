@@ -83,6 +83,10 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 		output.Version = 2
 	}
 
+	if v2 {
+		output.KvConfig = dumpSettings(client, mount+"config", mount, &output.Skipped)
+	}
+
 	secList := ListKvSecrets(client, mount, mount, v2)
 
 	core.Logger.Debug("secrets list generated", "secList", secList)
@@ -120,6 +124,9 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 		}
 
 		outputPath.Path = secPath
+		if v2 {
+			outputPath.Settings = dumpSettings(client, v2Path(mount, secPath, "metadata"), secPath, &output.Skipped)
+		}
 		for k, v := range data {
 			outputSecret.Key = k
 			outputSecret.Value = v
@@ -235,7 +242,12 @@ func RestoreKvMount(client *vault.Client, mount string, options map[string]strin
 		for _, s := range p.Secrets {
 			secrets = append(secrets, s.(map[string]interface{}))
 		}
-		if err := RestoreKvPath(client, mount, p.Path, v2, secrets, plan); err != nil {
+		var sErr error
+		if v2 { // before the value, see RestoreKvConfig
+			isNew := plan != nil && plan.NewMount // a dry run did not create it, so cannot read it
+			sErr = restoreSettings(client, v2Path(mount, p.Path, "metadata"), p.Path, p.Settings, isNew, true, plan)
+		}
+		if err := RestoreKvPath(client, mount, p.Path, v2, secrets, plan); err != nil || sErr != nil {
 			failed = append(failed, p.Path)
 		}
 

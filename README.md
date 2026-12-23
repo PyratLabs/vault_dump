@@ -98,6 +98,12 @@ unsupported types, KV v2 secrets whose latest version is deleted, and transit
 keys that do not have `allow_plaintext_backup` set. Skipped items do not change
 the exit code.
 
+For KV v2 the dump has the latest version of each secret, not older ones, and
+the settings of the mount and of each secret: `max_versions`, `cas_required`,
+`delete_version_after` and `custom_metadata`. This needs read access to
+`<mount>/config` and `<mount>/metadata/*`. Without it the secrets are still
+dumped, and what is missing is in the `skipped` list as `<path> (settings)`.
+
 `--file` is only replaced once the new dump is completely written, so you need
 write access to its directory.
 
@@ -151,6 +157,17 @@ The restore ends with a summary too. If a mount, secret or transit key could not
 be restored it is in the `failed` list and the exit code is 1. This includes
 mounts that do not exist when `--recreate-mounts` is not used, and mounts that
 have another type than in the dump; the other mounts are still restored.
+
+Mounts and secrets that the restore creates get the KV v2 settings in the dump.
+Those that already exist keep their own, with a warning if the dump has other
+settings than Vault's defaults and they differ. Use `--overwrite-settings` to
+replace them:
+
+  - :warning: If this lowers `max_versions`, Vault deletes the older versions of
+    a secret on the next write, which the restore itself does.
+  - Dumps made up to v0.5.0 have no settings, so nothing is changed for them.
+
+With `delete_version_after`, the time starts again at the restore.
 
 KV v2 secrets with `cas_required` (set on the mount or the secret) are restored
 too, but the token then also needs read access to them.
