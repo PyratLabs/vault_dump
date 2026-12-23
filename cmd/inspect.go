@@ -32,7 +32,7 @@ func init() {
 		nil, "gpg or age key file to use (private key required for decryption)")
 
 	inspectCmd.PersistentFlags().StringVarP(&core.InFile, "file", "f",
-		"", "dump file to inspect")
+		"", "dump file to inspect, - for stdin")
 
 	addPassphraseFlags(inspectCmd)
 

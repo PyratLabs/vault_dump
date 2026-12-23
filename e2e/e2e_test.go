@@ -171,6 +171,36 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	must(t, err)
 	assertContains(t, out, "Only:       e2e/apps/db/, e2e-transit/k1\n", "2 mounts, 1 secret, 1 transit key\n")
 
+	// --file - : the dump alone on stdout, and read from stdin
+	piped := exec.Command(bin, "dump", "-k", "../test/jsmith.pub", "-f", "-")
+	stdout, err := piped.Output()
+	if err != nil || !strings.HasPrefix(string(stdout), "-----BEGIN PGP MESSAGE-----") || !strings.HasSuffix(string(stdout), "-----END PGP MESSAGE-----") {
+		t.Errorf("dump to stdout: %v:\n%s", err, stdout)
+	}
+	if _, err := os.Stat("-"); err == nil {
+		os.Remove("-")
+		t.Error("dump --file - made a file called -")
+	}
+	for _, args := range [][]string{{"inspect"}, {"restore", "--dry-run", "--path", "e2e/apps/"}} {
+		cmd := exec.Command(bin, append(args, "-k", "../test/jsmith.asc", "-p", passphrase, "-f", "-")...)
+		cmd.Stdin = strings.NewReader(string(stdout))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s from stdin: %v:\n%s", args[0], err, out)
+		}
+		// what a failed command earlier in the pipe gives
+		cmd = exec.Command(bin, append(args, "-k", "../test/jsmith.asc", "-p", passphrase, "-f", "-")...)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("%s with empty stdin exited 0:\n%s", args[0], out)
+		}
+		assertContains(t, string(out), "the dump is empty")
+	}
+	piped = exec.Command(bin, "dump", "-k", "../test/jsmith.pub", "-f", "-")
+	piped.Env = append(os.Environ(), "VAULT_TOKEN=wrong")
+	if stdout, err := piped.Output(); err == nil || len(stdout) != 0 {
+		t.Errorf("a failed dump should exit 1 and leave stdout empty, got %v:\n%s", err, stdout)
+	}
+
 	// Vault refuses this token: that is not a connection
 	for _, args := range [][]string{
 		{"dump", "-k", "../test/jsmith.pub", "-f", filepath.Join(dir, "refused")},

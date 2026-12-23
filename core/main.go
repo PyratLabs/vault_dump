@@ -41,6 +41,9 @@ var (
 	VaultToken        string
 )
 
+// Stdio as --file means stdout for dump, and stdin for restore and inspect.
+const Stdio = "-"
+
 type PathDump struct {
 	Path     string        `json:"path"`
 	Secrets  []interface{} `json:"secrets"`

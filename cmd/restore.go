@@ -34,6 +34,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 
 	"filippo.io/age"
@@ -60,7 +61,7 @@ func init() {
 		nil, "gpg or age key file to use (private key required for decryption)")
 
 	restoreCmd.PersistentFlags().StringVarP(&core.InFile, "file", "f",
-		"", "input file for restore")
+		"", "input file for restore, - for stdin")
 
 	restoreCmd.PersistentFlags().BoolVarP(&core.IgnoreAddress,
 		"ignore-address", "i", false, "ignore mismatched restore address")
@@ -269,7 +270,15 @@ func openDump() (core.VaultDump, *crypto.SignatureVerificationError) {
 		core.KeyRing = core.LoadKey()
 	}
 
-	encDump, err := os.ReadFile(core.InFile)
+	var encDump []byte
+	if core.InFile == core.Stdio {
+		encDump, err = io.ReadAll(os.Stdin)
+	} else {
+		encDump, err = os.ReadFile(core.InFile)
+	}
+	if err == nil && len(encDump) == 0 { // e.g. the command before it in a pipe failed
+		err = errors.New("the dump is empty")
+	}
 	if err != nil {
 		core.Logger.Error("cannot read input file", "file",
 			core.InFile, "err", err)

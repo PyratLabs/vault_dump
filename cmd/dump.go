@@ -61,7 +61,7 @@ func init() {
 		nil, "gpg or age key file(s) to use for encryption")
 
 	dumpCmd.PersistentFlags().StringVarP(&core.OutFile, "file", "f",
-		"", "output file for dump")
+		"", "output file for dump, - for stdout")
 
 	addPassphraseFlags(dumpCmd)
 
@@ -156,6 +156,10 @@ func encryptGPG(jsonOut []byte, signer *crypto.KeyRing) (string, error) {
 // writeFile replaces path in one step, so that a failed write (a full disk)
 // leaves the dump that was there before.
 func writeFile(path string, data []byte) error {
+	if path == core.Stdio {
+		_, err := os.Stdout.Write(data)
+		return err
+	}
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		path = target // replace the file, not the link to it
 	}
