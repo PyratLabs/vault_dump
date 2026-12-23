@@ -2,7 +2,7 @@
 
 ## Description
 
-Dumps and restores secrets from Hashicorp Vault into GPG2 encrypted JSON files.
+Dumps and restores secrets from Hashicorp Vault into GPG2 or [age](https://age-encryption.org) encrypted JSON files.
 
 ### Disclaimer
 
@@ -50,7 +50,7 @@ To dump, you need to ensure you have the following:
     variable defined.
   - To be authenticated with Vault (uses `VAULT_TOKEN` environment variable
     or `.vault-token` file in your home directory).
-  - An GPG2 key that you have the private key for, you only need the public key
+  - A GPG2 or age key that you have the private key for, you only need the public key
     to encrypt, however to decrypt you will need the corresponding private key.
   - Permission to list and read secrets, sample policy below:
 
@@ -100,8 +100,8 @@ To restore a dump, you will need the following:
     variable defined.
   - To be authenticated with Vault (uses `VAULT_TOKEN` environment variable
     or `.vault-token` file in your home directory).
-  - The secret portion of the GPG key used to encrypt the dump.
-  - The passphrase for the GPG key secret.
+  - The secret portion of the GPG or age key used to encrypt the dump.
+  - The passphrase for that key, if it has one.
   - Mount points to already be present in Vault (`vault_dump` will attempt to
     re-create mounts if you specify the `--recreate-mounts` flag, however this
     is not default behavior).
@@ -126,6 +126,39 @@ not pass) still restores, with a warning.
 the restore, so a dump signed by a key that has expired since is refused. Use a
 signing key that does not expire, or extend it (`gpg --quick-set-expire`) and
 export its public key again before you restore.
+
+### Using age keys
+
+`--key` also takes [age](https://age-encryption.org) key files, for `dump` and
+`restore`. The key type is detected from the file. Post-quantum keys need age
+v1.3.0 or later to create:
+
+```bash
+$ age-keygen -pq | age -p > backup.key   # private key, protected by a passphrase
+$ age -d backup.key | age-keygen -y > backup.pub
+```
+
+age cannot sign, so `--sign-key` and `--verify-key` take GPG keys here too.
+`--passphrase` unlocks the GPG signing key for `dump`, and the age key for
+`restore`:
+
+```bash
+$ ./vault_dump dump --file=dump.json.age --key=backup.pub \
+    --sign-key=backup-host.asc --passphrase="passphrase of backup-host.asc"
+
+$ ./vault_dump restore --file=dump.json.age --key=backup.key \
+    --verify-key=backup-host.pub --passphrase="passphrase of backup.key"
+```
+
+The signature is inside the encrypted file. To check it without `vault_dump`:
+
+```bash
+$ age -d -i backup.key dump.json.age | gpg --verify
+```
+
+  - One dump cannot mix GPG and age keys, or post-quantum and other age keys.
+  - The post-quantum protection covers the encryption, not the GPG signature.
+  - SSH keys and age plugins are not supported.
 
 ### Container image
 

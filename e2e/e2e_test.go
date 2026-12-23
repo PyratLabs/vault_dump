@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
+	"github.com/PyratLabs/vault_dump/core"
 	vault "github.com/hashicorp/vault/api"
 )
 
@@ -67,6 +69,13 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	unsigned := filepath.Join(dir, "unsigned.json.asc")
 	run(t, bin, "dump", "-k", "../test/jsmith.pub", "-f", unsigned)
 
+	// the same with a passphrase-protected post-quantum age key; GPG still signs
+	agePub, ageKey := ageKeyPair(t, dir)
+	ageDump := filepath.Join(dir, "dump.json.age")
+	run(t, bin, "dump", "-k", agePub, "--sign-key", "../test/jsmith.asc", "-p", passphrase, "-f", ageDump)
+	ageUnsigned := filepath.Join(dir, "unsigned.json.age")
+	run(t, bin, "dump", "-k", agePub, "-f", ageUnsigned)
+
 	unmountAll(client)
 
 	// with --verify-key an unsigned dump is refused before anything is written
@@ -117,6 +126,42 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	if !strings.Contains(string(out), "already exists") {
 		t.Errorf("unsigned dump without --verify-key did not get to the restore:\n%s", out)
 	}
+
+	unmountAll(client)
+	for name, args := range map[string][]string{
+		"unsigned age dump with --verify-key": {"-k", ageKey, "-f", ageUnsigned, "--verify-key", "../test/jsmith.pub"},
+		"age dump with a GPG key":             {"-k", "../test/jsmith.asc", "-f", ageDump},
+		"GPG dump with an age key":            {"-k", ageKey, "-f", dump},
+	} {
+		out, err := exec.Command(bin, append([]string{"restore", "-p", passphrase, "--recreate-mounts"}, args...)...).CombinedOutput()
+		if err == nil || strings.Contains(string(out), "connected to vault") {
+			t.Errorf("%s should be refused before using Vault, got err %v:\n%s", name, err, out)
+		}
+		if strings.Contains(string(out), "panic:") {
+			t.Errorf("%s crashed:\n%s", name, out)
+		}
+	}
+	run(t, bin, "restore", "-k", ageKey, "-p", passphrase, "-f", ageDump, "--recreate-mounts", "--verify-key", "../test/jsmith.pub")
+	assertJSON(t, "kv v1 secret from age", read(t, client, "e2e-kv1/team/app").Data,
+		`{"id":12345678901234567890,"port":5432,"user":"app"}`)
+	assertJSON(t, "kv v2 secret from age", read(t, client, "e2e/apps/data/db/primary").Data["data"],
+		`{"port":5432,"tls":true,"user":"db"}`)
+}
+
+// ageKeyPair writes a post-quantum age key pair; the private key needs passphrase.
+func ageKeyPair(t *testing.T, dir string) (public, private string) {
+	t.Helper()
+	id, err := age.GenerateHybridIdentity()
+	must(t, err)
+	lock, err := age.NewScryptRecipient(passphrase)
+	must(t, err)
+	locked, err := core.EncryptAge([]byte(id.String()+"\n"), []age.Recipient{lock}, nil)
+	must(t, err)
+
+	public, private = filepath.Join(dir, "age.pub"), filepath.Join(dir, "age.key")
+	must(t, os.WriteFile(public, []byte(id.Recipient().String()+"\n"), 0600))
+	must(t, os.WriteFile(private, []byte(locked), 0600))
+	return public, private
 }
 
 func unmountAll(client *vault.Client) {
