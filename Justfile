@@ -16,6 +16,8 @@ server := "vault"
 server_image := if server == "vault" { vault_image } else if server == "openbao" { bao_image } else { error("server must be vault or openbao") }
 vault_container := "vault-dump-e2e"
 vault_addr := "http://127.0.0.1:18200"
+# what the image test builds and runs: `just platform=linux/arm64 image-e2e`
+platform := "linux/amd64"
 
 # Show the available recipes
 [private]
@@ -39,6 +41,9 @@ linux:
 linux-amd64:
     GOOS=linux GOARCH=amd64 go build -ldflags "{{ ldflags }}" -o {{ out_dir }}/{{ binary }}-linux-amd64 .
 
+linux-arm64:
+    GOOS=linux GOARCH=arm64 go build -ldflags "{{ ldflags }}" -o {{ out_dir }}/{{ binary }}-linux-arm64 .
+
 windows:
     for arch in 386 amd64; do GOOS=windows GOARCH=$arch go build -ldflags "{{ ldflags }}" -o {{ out_dir }}/{{ binary }}-windows-$arch.exe . || exit 1; done
 
@@ -55,6 +60,47 @@ e2e: vault-up
     #!/bin/sh
     trap '"{{ just_executable() }}" --justfile "{{ justfile() }}" vault-down' EXIT
     VAULT_ADDR={{ vault_addr }} VAULT_TOKEN=root go test -tags e2e -count=1 -v ./e2e/
+
+# Build the container image, then dump and restore with it over TLS with a private CA
+image-e2e: vault-down
+    #!/bin/sh
+    set -eu
+    image=vault-dump-e2e:local
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"; "{{ just_executable() }}" --justfile "{{ justfile() }}" vault-down' EXIT
+    {{ engine }} build --platform {{ platform }} -t "$image" .
+
+    # -dev-tls makes a CA and a certificate for 127.0.0.1; the variables are for `vault kv` below
+    {{ engine }} run -d --name {{ vault_container }} -e VAULT_DEV_ROOT_TOKEN_ID=root -e SKIP_SETCAP=true \
+        -e VAULT_ADDR=https://127.0.0.1:8200 -e VAULT_CACERT=/tmp/vault-ca.pem -e VAULT_TOKEN=root \
+        {{ vault_image }} server -dev-tls -dev-tls-cert-dir=/tmp
+    kv() { {{ engine }} exec {{ vault_container }} vault kv "$@"; }
+    i=0
+    until kv put secret/image-e2e value=from-the-dump >/dev/null 2>&1; do
+        i=$((i + 1))
+        if [ $i -ge 30 ]; then {{ engine }} logs {{ vault_container }}; echo "vault did not start with TLS" >&2; exit 1; fi
+        sleep 1
+    done
+    {{ engine }} exec {{ vault_container }} cat /tmp/vault-ca.pem > "$tmp/ca.pem"
+
+    # in Vault's network, so the certificate's 127.0.0.1 is right; label=disable is for SELinux hosts
+    vault_dump() {
+        {{ engine }} run --rm -i --platform {{ platform }} --network container:{{ vault_container }} \
+            --security-opt label=disable -v "$PWD/test:/keys:ro" -v "$tmp/ca.pem:/ca.pem:ro" \
+            -e VAULT_ADDR=https://127.0.0.1:8200 -e VAULT_TOKEN=root -e VAULT_CACERT="$ca" \
+            -e VAULT_DUMP_PASSPHRASE=vault_dump-e2e "$image" "$@"
+    }
+    ca=
+    if vault_dump dump -k /keys/jsmith.pub -f - > "$tmp/untrusted" 2> "$tmp/untrusted.log"; then
+        echo "a dump without the CA should fail" >&2; exit 1
+    fi
+    grep "certificate signed by unknown authority" "$tmp/untrusted.log" || { cat "$tmp/untrusted.log" >&2; exit 1; }
+    ca=/ca.pem
+    vault_dump dump -k /keys/jsmith.pub -f - > "$tmp/dump"
+    kv metadata delete secret/image-e2e
+    vault_dump restore -k /keys/jsmith.asc -f - < "$tmp/dump"
+    test "$(kv get -field=value secret/image-e2e)" = from-the-dump
+    echo "image test passed on {{ platform }}"
 
 # Unit and e2e coverage combined, written to build/coverage/coverage.md
 coverage:
