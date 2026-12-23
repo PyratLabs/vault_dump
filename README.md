@@ -16,7 +16,8 @@ backed up. Use this code at your own risk!
   - KV (v2)
   - Transit
 
-ACL policies are dumped too, see [Policies](#policies).
+ACL policies are dumped too, see [Policies](#policies), and so are the AppRole and
+Kubernetes login methods, see [Logins](#logins).
 
 ## Usage
 
@@ -58,7 +59,7 @@ To dump, you need to ensure you have the following:
     or `.vault-token` file in your home directory).
   - A GPG2 or age key that you have the private key for, you only need the public key
     to encrypt, however to decrypt you will need the corresponding private key.
-  - Permission to list and read secrets and policies, sample policy below:
+  - Permission to list and read secrets, policies and login methods, sample policy below:
 
     ```hcl
     path "*" {
@@ -98,11 +99,11 @@ it (anyone with your public key can create a dump encrypted to you).
     --sign-key=backup-host.asc
 ```
 
-The dump ends with a summary: how many mounts, secrets, transit keys and policies
-are in the file, and a `skipped` list of what is not. Check that list: it has
+The dump ends with a summary: how many mounts, secrets, transit keys, policies
+and logins (roles) are in the file, and a `skipped` list of what is not. Check that list: it has
 mounts of unsupported types, KV v2 secrets whose latest version is deleted,
-transit keys that do not have `allow_plaintext_backup` set, and policies the token
-cannot read. Skipped items do not change the exit code.
+transit keys that do not have `allow_plaintext_backup` set, login methods
+of other types, and policies and login methods the token cannot read. Skipped items do not change the exit code.
 
 For KV v2 the dump has the latest version of each secret, not older ones, and
 the settings of the mount and of each secret: `max_versions`, `cas_required`,
@@ -190,7 +191,7 @@ compares it with Vault and writes nothing:
 ```
 
   - Paths are shown, values never are. `create`, `overwrite` and `unchanged`
-    count secrets, transit keys and policies.
+    count secrets, transit keys, policies, and the roles and settings of logins.
   - The exit code is 1 if it finds something a restore would fail on.
     Overwriting a secret is not a failure.
   - The token needs read access to the secrets and transit keys. What it cannot
@@ -244,14 +245,58 @@ unless you ask for them, because they decide who can access what:
     at once to every token that has it, and anyone with your public key can make a
     dump, so a forged one could give away admin access.
   - The token needs read, create and update access to `sys/policies/acl/*`.
-  - Who gets a policy (auth methods, roles and identity groups) is not in the dump,
-    and neither are password policies or the policy types of Vault Enterprise.
+  - Password policies and the policy types of Vault Enterprise are not in the dump.
+  - A policy can contain the ID ("accessor") of a login method, as in
+    `{{identity.entity.aliases.auth_kubernetes_1a2b3c4d.name}}`. Every server makes its
+    own IDs, so `restore` replaces it with the ID that the login method at the same path
+    has there, and logs that. Otherwise policies are restored exactly as written.
   - Dumps made with v0.8.0 or older have no policies.
+
+### Logins
+
+`dump` includes the AppRole and Kubernetes login methods with their settings and
+roles, so that apps can log in again on another server. `restore --restore-auth`
+creates those that do not exist:
+
+```bash
+./vault_dump restore --file="somedump.json.asc" --key=me@email.com.asc \
+    --verify-key=backup-host.pub --recreate-mounts --restore-policies --restore-auth --dry-run
+```
+
+  - :warning: It needs a dump with a verified signature, because a forged role is a way
+    into your Vault.
+  - Restore the policies too: a role only has their names.
+  - Login methods, settings and roles that exist are kept, with a warning if they differ.
+    So if the new server must use another address for Kubernetes, set that up first.
+  - Every role is read again after it is written. If the server did not take over a
+    setting, such as a restriction it does not know, the role is listed as failed and
+    the exit code is 1. The role is there, so check who can log in with it.
+  - The token needs create, read and update access to `auth/*`, and also `sudo` on
+    `sys/auth/*` to create a login method.
+  - Other login methods are listed as skipped. Identity groups and tokens are not in the
+    dump either. Dumps made with v0.11.1 or older have no logins.
+
+Vault does not give out everything. `restore` lists what you still have to do:
+
+  - **`secret_id` of an AppRole role.** The `role_id` stays the same. Register the
+    `secret_id` that an app already has (`-` reads it from stdin), or issue a new one:
+
+    ```bash
+    vault write auth/approle/role/app/custom-secret-id secret_id=-
+    vault write -f auth/approle/role/app/secret-id
+    ```
+
+  - **`token_reviewer_jwt` of Kubernetes**, if there was one. Writing the settings
+    replaces them all, so give the other ones again too. Without it, the server checks
+    logins with the account of its own pod or with the token of the app.
+
+OpenBao needs a `kubernetes_ca_cert` if `disable_local_ca_jwt` is on, and Vault does not.
+If that fails, set up `auth/kubernetes/config` yourself and restore again.
 
 ### Selecting secrets
 
-`--path` limits `dump`, `restore` and `inspect` to some secrets, transit keys or
-policies.
+`--path` limits `dump`, `restore` and `inspect` to some secrets, transit keys,
+policies or login methods.
 Use the paths that `inspect` shows, as often as you need:
 
 ```bash
@@ -262,6 +307,8 @@ Use the paths that `inspect` shows, as often as you need:
   - `apps/db` is one secret and `transit/k1` one transit key. With a `/` at the
     end it is everything in a folder (`apps/team/`) or mount (`apps/`).
   - `sys/policies/acl/team-app` is one policy, and `sys/policies/acl/` all of them.
+  - `auth/approle/role/app` is one role, `auth/approle/` one login method, and `auth/`
+    all of them.
   - If a `--path` matches nothing, the exit code is 1 and nothing is written.
   - `restore` ignores all other mounts. It changes the settings of a mount that
     already exists only if the whole mount is selected and in the dump.
@@ -285,13 +332,14 @@ VAULT_ADDR=https://vault.example.com:8200 ./vault_dump dump --file=move.json.asc
 ```bash
 BAO_ADDR=https://openbao.example.com:8200 ./vault_dump restore --file=move.json.asc \
     --key=me@email.com.asc --verify-key=backup-host.pub \
-    --ignore-address --recreate-mounts --restore-policies --dry-run
+    --ignore-address --recreate-mounts --restore-policies --restore-auth --dry-run
 ```
 
 Each needs a token for that server, for example in `VAULT_TOKEN` and `BAO_TOKEN`.
 Unset the `BAO_*` variables before you dump from Vault. If all looks right, run
-the restore again without `--dry-run`. What is not in a dump, such as auth methods
-and older versions of secrets, does not move. Vault does not have
+the restore again without `--dry-run`. What is not in a dump, such as other login
+methods and older versions of secrets, does not move, and apps may need a
+[last step](#logins) before they can log in. Vault does not have
 `metadata_cas_required` and ignores it.
 
 ### Using pipes

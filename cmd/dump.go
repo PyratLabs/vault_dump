@@ -39,6 +39,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
+	auth "github.com/PyratLabs/vault_dump/auth"
 	core "github.com/PyratLabs/vault_dump/core"
 	kv "github.com/PyratLabs/vault_dump/kv"
 	policy "github.com/PyratLabs/vault_dump/policy"
@@ -134,6 +135,12 @@ func dump() ([]byte, summary) {
 	policies, skipped := policy.Dump(client)
 	dumpOut.Policies = policies
 	sum.policies = len(policies)
+	sum.skipped = append(sum.skipped, skipped...)
+
+	methods, accessors, skipped := auth.Dump(client)
+	dumpOut.Auth = methods
+	dumpOut.Accessors = accessors
+	sum.logins = auth.CountRoles(methods)
 	sum.skipped = append(sum.skipped, skipped...)
 
 	dumpOut.Skipped = append([]string{}, sum.skipped...) // not nil: it is recorded

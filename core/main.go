@@ -37,6 +37,7 @@ var (
 	PassFile          string
 	Paths             []string // --path, empty means everything
 	RecreateMount     bool
+	RestoreAuth       bool
 	RestorePolicies   bool
 	SignKey           string
 	VaultAddr         string
@@ -107,6 +108,10 @@ type Plan struct {
 // PolicyPath is where Vault has its ACL policies, also for --path.
 const PolicyPath = "sys/policies/acl/"
 
+// AuthPath is where Vault has its login methods, also for --path. No secrets
+// mount can be below it.
+const AuthPath = "auth/"
+
 type Policy struct {
 	Name   string `json:"name"`
 	Policy string `json:"policy"`
@@ -117,6 +122,11 @@ type VaultDump struct {
 	Address   string      `json:"address"`
 	Mounts    []MountDump `json:"mounts"`
 	Policies  []Policy    `json:"policies,omitempty"` // absent up to v0.8.0
+	// login methods, with full paths and as data what Vault returned; nil means
+	// not recorded, as up to v0.11.1
+	Auth []MountDump `json:"auth"`
+	// the path of every login method by its accessor, which policies can contain
+	Accessors map[string]string `json:"accessors,omitempty"`
 	// paths that could not be dumped; nil means not recorded, as up to v0.6.0
 	Skipped []string `json:"skipped"`
 	// the --path filter of a partial dump
@@ -134,9 +144,14 @@ func MarshalUnmarshal(data interface{}, structure interface{}) error {
 	return json.Unmarshal(jsonOut, structure)
 }
 
-// CreateMount recreates a dumped mount with its type, options, description,
-// config and flags.
+// CreateMount recreates a dumped mount.
 func CreateMount(client *vault.Client, m MountDump) error {
+	return client.Sys().Mount(m.Mount, MountInput(m))
+}
+
+// MountInput is the request that recreates a mount or login method with its type,
+// options, description, config and flags.
+func MountInput(m MountDump) *vault.MountInput {
 	c := m.Config
 	config := vault.MountConfigInput{
 		DefaultLeaseTTL:           ttl(c.DefaultLeaseTTL),
@@ -156,7 +171,7 @@ func CreateMount(client *vault.Client, m MountDump) error {
 		config.TrimRequestTrailingSlashes = &c.TrimRequestTrailingSlashes
 	}
 
-	return client.Sys().Mount(m.Mount, &vault.MountInput{
+	return &vault.MountInput{
 		Type:                  m.Type,
 		Description:           m.Description,
 		Options:               m.Options,
@@ -164,7 +179,7 @@ func CreateMount(client *vault.Client, m MountDump) error {
 		Local:                 m.Local,
 		SealWrap:              m.SealWrap,
 		ExternalEntropyAccess: m.ExternalEntropyAccess,
-	})
+	}
 }
 
 // ttl turns the seconds sys/mounts reports into what a mount request takes;

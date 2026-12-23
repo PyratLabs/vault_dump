@@ -12,6 +12,7 @@ import (
 
 	"github.com/ProtonMail/gopenpgp/v2/constants"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
+	auth "github.com/PyratLabs/vault_dump/auth"
 	core "github.com/PyratLabs/vault_dump/core"
 	"github.com/spf13/cobra"
 )
@@ -119,10 +120,24 @@ func writeReport(w io.Writer, dump core.VaultDump, signature string) {
 		fmt.Fprintf(w, "Showing:    %s\n", printableList(core.Paths))
 	}
 	fmt.Fprintf(w, "Contents:   %s, %s, %s", count(len(dump.Mounts), "mount"), count(secrets, "secret"), count(keys, "transit key"))
+	if n := len(dump.Auth); n > 0 {
+		fmt.Fprintf(w, ", %s", count(n, "login method"))
+	}
 	if n := len(dump.Policies); n == 1 {
 		fmt.Fprint(w, ", 1 policy")
 	} else if n > 1 {
 		fmt.Fprintf(w, ", %d policies", n)
+	}
+	for _, m := range dump.Auth {
+		var paths []string
+		for _, p := range m.Paths {
+			paths = append(paths, printable(p.Path))
+		}
+		fmt.Fprintf(&list, "%s (%s, %s)\n", printable(m.Mount), printable(m.Type), count(auth.CountRoles([]core.MountDump{m}), "role"))
+		writePaths(&list, paths)
+	}
+	if dump.Auth == nil && dump.Skipped != nil && len(dump.Only) == 0 && len(core.Paths) == 0 && !slices.Contains(dump.Skipped, core.AuthPath) {
+		dump.Skipped = append(dump.Skipped, core.AuthPath+" (the dump was made with v0.11.1 or older)")
 	}
 	if len(dump.Policies) > 0 {
 		var paths []string

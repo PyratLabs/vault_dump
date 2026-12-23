@@ -39,6 +39,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
+	auth "github.com/PyratLabs/vault_dump/auth"
 	core "github.com/PyratLabs/vault_dump/core"
 	kv "github.com/PyratLabs/vault_dump/kv"
 	policy "github.com/PyratLabs/vault_dump/policy"
@@ -86,6 +87,10 @@ func init() {
 
 	restoreCmd.PersistentFlags().BoolVar(&core.OverwritePolicies, "overwrite-policies", false,
 		"like --restore-policies, and replace policies that differ")
+
+	restoreCmd.PersistentFlags().BoolVar(&core.RestoreAuth, "restore-auth", false,
+		"also create AppRole and Kubernetes login methods and roles that do not exist\n"+
+			"(needs a verified signature)")
 
 	restoreCmd.PersistentFlags().BoolVar(&core.OverwriteSettings, "overwrite-settings", false,
 		"also restore the settings of kv v2 mounts and secrets that already exist\n"+
@@ -203,13 +208,33 @@ func restore(dumpIn core.VaultDump) {
 		sum.skipped = append(sum.skipped, skipped...)
 	}
 
+	if core.RestoreAuth {
+		if len(dumpIn.Auth) == 0 {
+			core.Logger.Error("the dump has no login methods to restore, or --path does not select them")
+			sum.failed = append(sum.failed, core.AuthPath)
+		} else {
+			roles, failed, todo := auth.Restore(client, dumpIn.Auth, sum.plan)
+			sum.logins = roles
+			sum.failed = append(sum.failed, failed...)
+			sum.todo = todo
+		}
+		if sum.plan != nil {
+			core.Logger.Info("a dry run cannot check if this server takes over all settings of login methods, the restore does")
+		}
+	}
+
 	// last, because a changed policy can take away what this token may do
 	if core.RestorePolicies || core.OverwritePolicies {
 		if len(dumpIn.Policies) == 0 {
 			core.Logger.Error("the dump has no policies to restore, or --path does not select them")
 			sum.failed = append(sum.failed, core.PolicyPath)
 		}
-		written, failed := policy.Restore(client, dumpIn.Policies, core.OverwritePolicies, sum.plan)
+		var planned []core.MountDump
+		if sum.plan != nil && core.RestoreAuth {
+			planned = dumpIn.Auth
+		}
+		policies := auth.UpdatePolicies(client, dumpIn.Policies, dumpIn.Accessors, planned)
+		written, failed := policy.Restore(client, policies, core.OverwritePolicies, sum.plan)
 		sum.policies = written
 		sum.failed = append(sum.failed, failed...)
 	}
@@ -359,20 +384,29 @@ func runRestore() {
 			"file", core.InFile, "reason", unverified.Message)
 	}
 
-	if core.RestorePolicies || core.OverwritePolicies {
-		// a forged policy can make a token its maker already has an admin token
-		if unverified != nil {
-			core.Logger.Error("policies are only restored from a dump with a verified signature, use --verify-key",
-				"file", core.InFile, "reason", unverified.Message)
-			os.Exit(1)
-		}
-	} else if len(dump.Policies) > 0 {
+	policies := core.RestorePolicies || core.OverwritePolicies
+	// a forged policy can make a token its maker already has an admin token, and a
+	// forged role is a way in
+	if (policies || core.RestoreAuth) && unverified != nil {
+		core.Logger.Error("policies and login methods are only restored from a dump with a verified signature, use --verify-key",
+			"file", core.InFile, "reason", unverified.Message)
+		os.Exit(1)
+	}
+	if !policies && len(dump.Policies) > 0 {
 		if len(core.Paths) > 0 {
 			core.Logger.Error("--path selects policies, which are only restored with --restore-policies or --overwrite-policies")
 			os.Exit(1)
 		}
 		core.Logger.Info("not restoring the policies in the dump, use --restore-policies for that",
 			"policies", len(dump.Policies))
+	}
+	if !core.RestoreAuth && len(dump.Auth) > 0 {
+		if len(core.Paths) > 0 {
+			core.Logger.Error("--path selects login methods, which are only restored with --restore-auth")
+			os.Exit(1)
+		}
+		core.Logger.Info("not restoring the login methods in the dump, use --restore-auth for that",
+			"methods", len(dump.Auth))
 	}
 	restore(dump)
 
