@@ -3,13 +3,13 @@ package core
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	hclog "github.com/hashicorp/go-hclog"
-	"github.com/mitchellh/go-homedir"
 
 	vault "github.com/hashicorp/vault/api"
 )
@@ -30,7 +30,9 @@ var (
 	Logger        hclog.Logger
 	OutFile       string
 	RecreateMount bool
+	SignKey       string
 	VaultAddr     string
+	VerifyKey     string
 	VaultToken    string
 )
 
@@ -46,7 +48,25 @@ type MountDump struct {
 	Description string                  `json:"description"`
 	Options     map[string]string       `json:"options"`
 	Config      vault.MountConfigOutput `json:"config"`
-	Paths       []PathDump              `json:"paths"`
+	// absent in dumps made before these were added, which reads as false
+	Local                 bool       `json:"local"`
+	SealWrap              bool       `json:"seal_wrap"`
+	ExternalEntropyAccess bool       `json:"external_entropy_access"`
+	Paths                 []PathDump `json:"paths"`
+}
+
+// NewMountDump starts the dump of a mount with what sys/mounts reports about it.
+func NewMountDump(mount string, out *vault.MountOutput) MountDump {
+	return MountDump{
+		Mount:                 mount,
+		Type:                  out.Type,
+		Description:           out.Description,
+		Options:               out.Options,
+		Config:                out.Config,
+		Local:                 out.Local,
+		SealWrap:              out.SealWrap,
+		ExternalEntropyAccess: out.ExternalEntropyAccess,
+	}
 }
 
 type VaultDump struct {
@@ -55,32 +75,62 @@ type VaultDump struct {
 	Mounts    []MountDump `json:"mounts"`
 }
 
+// MarshalUnmarshal copies data into structure, which must be a pointer, via JSON.
 func MarshalUnmarshal(data interface{}, structure interface{}) error {
-	var emptyErr error
 	Logger.Debug("marshalUnmarshal() called")
 
-	jsonOut, marshalErr := json.Marshal(data)
-	if marshalErr != nil {
-		return marshalErr
+	jsonOut, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(jsonOut, structure)
+}
+
+// CreateMount recreates a dumped mount with its type, options, description,
+// config and flags.
+func CreateMount(client *vault.Client, m MountDump) error {
+	c := m.Config
+	config := vault.MountConfigInput{
+		DefaultLeaseTTL:           ttl(c.DefaultLeaseTTL),
+		MaxLeaseTTL:               ttl(c.MaxLeaseTTL),
+		ForceNoCache:              c.ForceNoCache,
+		AuditNonHMACRequestKeys:   c.AuditNonHMACRequestKeys,
+		AuditNonHMACResponseKeys:  c.AuditNonHMACResponseKeys,
+		ListingVisibility:         c.ListingVisibility,
+		PassthroughRequestHeaders: c.PassthroughRequestHeaders,
+		AllowedResponseHeaders:    c.AllowedResponseHeaders,
+		TokenType:                 c.TokenType,
+		AllowedManagedKeys:        c.AllowedManagedKeys,
+		DelegatedAuthAccessors:    c.DelegatedAuthAccessors,
+		IdentityTokenKey:          c.IdentityTokenKey,
+	}
+	if c.TrimRequestTrailingSlashes {
+		config.TrimRequestTrailingSlashes = &c.TrimRequestTrailingSlashes
 	}
 
-	unmarshalErr := json.Unmarshal(jsonOut, &structure)
-	if unmarshalErr != nil {
-		return unmarshalErr
-	}
+	return client.Sys().Mount(m.Mount, &vault.MountInput{
+		Type:                  m.Type,
+		Description:           m.Description,
+		Options:               m.Options,
+		Config:                config,
+		Local:                 m.Local,
+		SealWrap:              m.SealWrap,
+		ExternalEntropyAccess: m.ExternalEntropyAccess,
+	})
+}
 
-	return emptyErr
+// ttl turns the seconds sys/mounts reports into what a mount request takes;
+// 0 means the system default, so it is left unset.
+func ttl(seconds int) string {
+	if seconds == 0 {
+		return ""
+	}
+	return strconv.Itoa(seconds)
 }
 
 func LoadKey() crypto.KeyRing {
-	var keyObjUnlocked *crypto.Key
-
 	Logger.Debug("loadKey() called")
 	Logger.Debug("loading key file")
-
-	if KeyPass == "" && EPassPhrase != "" {
-		KeyPass = EPassPhrase
-	}
 
 	KeyRing, err := crypto.NewKeyRing(nil)
 	if err != nil {
@@ -89,48 +139,8 @@ func LoadKey() crypto.KeyRing {
 	}
 
 	for _, keyfile := range KeyFile {
-		raw_key, err := os.ReadFile(keyfile)
-		if err != nil {
-			Logger.Error("unable to read file", "key", keyfile, "err", err)
-			os.Exit(1)
-		}
-
-		keyObj, err := crypto.NewKeyFromArmored(string(raw_key))
-		if err != nil {
-			Logger.Error("unable to read key", "key", keyfile, "err", err)
-			os.Exit(1)
-		}
-
-		if keyObj.IsPrivate() {
-			Logger.Debug("private key loaded: can encrypt and decrypt")
-			isLocked, err := keyObj.IsLocked()
-			if err != nil {
-				Logger.Error("unable to determine if key is locked",
-					"err", err)
-				os.Exit(1)
-			}
-
-			if isLocked {
-				Logger.Debug("key information", "locked", "true")
-
-				if KeyPass == "" {
-					Logger.Error("cannot unlock key," +
-						"no passphrase specified" +
-						"(--passphrase|-p|VAULT_DUMP_PASSPHRASE)")
-					os.Exit(1)
-				}
-
-				keyObjUnlocked, err = keyObj.Unlock([]byte(KeyPass))
-				if err != nil {
-					Logger.Error("unable to unlock key", "err", err)
-					os.Exit(1)
-				}
-
-				Logger.Debug("key unlocked")
-			} else {
-				keyObjUnlocked = keyObj
-			}
-		} else {
+		key := readKey(keyfile)
+		if !key.IsPrivate() {
 			Logger.Debug("public key loaded: can encrypt only")
 			Logger.Debug("is this a restore?", "IsRestore", IsRestore)
 			if IsRestore {
@@ -138,24 +148,93 @@ func LoadKey() crypto.KeyRing {
 					"KeyFile", KeyFile)
 				os.Exit(1)
 			}
-			keyObjUnlocked = keyObj
 		}
-
-		if keyObjUnlocked.IsExpired() {
-			Logger.Warn("key has expired")
-		}
-
-		Logger.Debug("key information", "fingerprint",
-			keyObjUnlocked.GetFingerprint())
-		Logger.Debug("key information", "id",
-			keyObjUnlocked.GetKeyID())
-		Logger.Debug("key information", "hex",
-			keyObjUnlocked.GetHexKeyID())
-
-		KeyRing.AddKey(keyObjUnlocked)
+		KeyRing.AddKey(key)
 	}
 
 	return *KeyRing
+}
+
+// LoadSigningKey loads --sign-key, which must be a private key.
+func LoadSigningKey() *crypto.KeyRing {
+	key := readKey(SignKey)
+	if !key.IsPrivate() {
+		Logger.Error("--sign-key must be a private key", "key", SignKey)
+		os.Exit(1)
+	}
+	return newKeyRing(key)
+}
+
+// LoadVerifyKey loads --verify-key, the public key of whoever signed the dump.
+func LoadVerifyKey() *crypto.KeyRing {
+	return newKeyRing(readKey(VerifyKey))
+}
+
+func newKeyRing(key *crypto.Key) *crypto.KeyRing {
+	ring, err := crypto.NewKeyRing(key)
+	if err != nil {
+		Logger.Error("cannot create key ring", "err", err)
+		os.Exit(1)
+	}
+	return ring
+}
+
+// readKey reads an armored key file and unlocks it if it is a locked private key.
+func readKey(keyfile string) *crypto.Key {
+	if KeyPass == "" && EPassPhrase != "" {
+		KeyPass = EPassPhrase
+	}
+
+	raw_key, err := os.ReadFile(keyfile)
+	if err != nil {
+		Logger.Error("unable to read file", "key", keyfile, "err", err)
+		os.Exit(1)
+	}
+
+	key, err := crypto.NewKeyFromArmored(string(raw_key))
+	if err != nil {
+		Logger.Error("unable to read key", "key", keyfile, "err", err)
+		os.Exit(1)
+	}
+
+	if key.IsPrivate() {
+		Logger.Debug("private key loaded: can encrypt and decrypt")
+		isLocked, err := key.IsLocked()
+		if err != nil {
+			Logger.Error("unable to determine if key is locked",
+				"err", err)
+			os.Exit(1)
+		}
+
+		if isLocked {
+			Logger.Debug("key information", "locked", "true")
+
+			if KeyPass == "" {
+				Logger.Error("cannot unlock key," +
+					"no passphrase specified" +
+					"(--passphrase|-p|VAULT_DUMP_PASSPHRASE)")
+				os.Exit(1)
+			}
+
+			key, err = key.Unlock([]byte(KeyPass))
+			if err != nil {
+				Logger.Error("unable to unlock key", "err", err)
+				os.Exit(1)
+			}
+
+			Logger.Debug("key unlocked")
+		}
+	}
+
+	if key.IsExpired() {
+		Logger.Warn("key has expired", "key", keyfile)
+	}
+
+	Logger.Debug("key information", "fingerprint", key.GetFingerprint())
+	Logger.Debug("key information", "id", key.GetKeyID())
+	Logger.Debug("key information", "hex", key.GetHexKeyID())
+
+	return key
 }
 
 func Authenticate() (*vault.Client, error) {
@@ -172,9 +251,9 @@ func Authenticate() (*vault.Client, error) {
 
 	if EVaultToken != "" {
 		VaultToken = EVaultToken
-		Logger.Debug("VAULT_TOKEN defined", "VaultToken", VaultToken)
+		Logger.Debug("VAULT_TOKEN defined")
 	} else {
-		home, err := homedir.Dir()
+		home, err := os.UserHomeDir()
 
 		if err != nil {
 			Logger.Warn("cannot determine home directory")
@@ -186,25 +265,24 @@ func Authenticate() (*vault.Client, error) {
 		if err != nil {
 			Logger.Warn("failed to open token file", "err", err)
 		} else {
-			VaultToken = string(fileToken)
+			VaultToken = strings.TrimSpace(string(fileToken))
 		}
 	}
 
-	httpClient := &http.Client{
-		Timeout: 10 * time.Second,
+	Logger.Debug("creating vault client", "VaultAddr", VaultAddr)
+
+	// DefaultConfig brings retries on 5xx/429 and the VAULT_* TLS settings
+	config := vault.DefaultConfig()
+	config.Address = VaultAddr
+	config.Timeout = 10 * time.Second
+	client, err := vault.NewClient(config)
+	if err != nil {
+		return nil, err
 	}
-
-	Logger.Debug("creating vault client",
-		"VaultAddr", VaultAddr, "VaultToken", VaultToken)
-
-	client, err := vault.NewClient(&vault.Config{
-		Address:    VaultAddr,
-		HttpClient: httpClient,
-	})
 
 	client.SetToken(VaultToken)
 
-	return client, err
+	return client, nil
 }
 
 func CreateLogger(name string, debug bool, json bool) hclog.Logger {

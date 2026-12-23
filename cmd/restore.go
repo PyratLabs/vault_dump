@@ -31,9 +31,10 @@ POSSIBILITY OF SUCH DAMAGE.
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
-	"sort"
 
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	core "github.com/PyratLabs/vault_dump/core"
@@ -66,81 +67,69 @@ func init() {
 	restoreCmd.PersistentFlags().StringVarP(&core.KeyPass, "passphrase", "p",
 		"", "passphrase for private key")
 
+	restoreCmd.PersistentFlags().StringVar(&core.VerifyKey, "verify-key", "",
+		"public key the dump must be signed with (see dump --sign-key)")
+
 	restoreCmd.PersistentFlags().BoolVarP(&core.RecreateMount,
 		"recreate-mounts", "r", false,
 		"re-create mounts if they are not present")
-
-	restoreCmd.PersistentFlags().BoolVarP(&core.LogFmt, "json", "j",
-		false, "print logs in JSON format")
-
-	restoreCmd.PersistentFlags().BoolVarP(&core.Debug, "debug", "x",
-		false, "enable debug output")
 }
 
 func restore(dump []byte) {
-	var mounts []string
 	var dumpIn core.VaultDump
+	var failed bool
 
 	core.Logger.Debug("restore() called")
 	core.Logger.Debug("unmarshal of dump started")
 
-	jsonErr := json.Unmarshal(dump, &dumpIn)
+	dec := json.NewDecoder(bytes.NewReader(dump))
+	dec.UseNumber() // float64 would round large integer secret values
+	jsonErr := dec.Decode(&dumpIn)
 	if jsonErr != nil {
 		core.Logger.Error("failed to unmarshal dump", "err", jsonErr)
-	}
-
-	if (dumpIn.Address != core.EVaultAddr) && !core.IgnoreAddress {
-		core.Logger.Error("VAULT_ADDR does not match address in dump file",
-			"address", dumpIn.Address, "VAULT_ADDR", core.EVaultAddr)
-		core.Logger.Error("to continue use --ignore-address")
 		os.Exit(1)
 	}
 
 	client, err := core.Authenticate()
 	if err != nil {
 		core.Logger.Error("failed to create vault client", "err", err)
-	} else {
-		core.Logger.Info("connected to vault", "VaultAddr", core.VaultAddr)
+		os.Exit(1)
+	}
+	core.Logger.Info("connected to vault", "VaultAddr", core.VaultAddr)
+
+	// compare with the address Authenticate resolved, which is what dump saved
+	if (dumpIn.Address != core.VaultAddr) && !core.IgnoreAddress {
+		core.Logger.Error("VAULT_ADDR does not match address in dump file",
+			"address", dumpIn.Address, "VAULT_ADDR", core.VaultAddr)
+		core.Logger.Error("to continue use --ignore-address")
+		os.Exit(1)
 	}
 
 	mountsList, err := client.Sys().ListMounts()
-	mounts = make([]string, len(mountsList))
 	if err != nil {
 		core.Logger.Error("could not list mounts", "err", err)
 		os.Exit(1)
 	}
 
-	i := 0
-	for k := range mountsList {
-		mounts[i] = k
-		i++
-	}
-
 	for _, m := range dumpIn.Mounts {
-		sort.Strings(mounts)
-		mountSearch := sort.SearchStrings(mounts, m.Mount)
-		mountExists := (mountSearch < len(mounts) &&
-			mounts[mountSearch] == m.Mount)
+		_, mountExists := mountsList[m.Mount]
 		core.Logger.Debug("searching for mount", "mount", m.Mount,
 			"found", mountExists)
 
 		if !mountExists {
 			if core.RecreateMount {
-				switch m.Type {
-				case "kv":
-					core.Logger.Info("recreating kv mount",
-						"mount", m.Mount, "version", m.Version)
-					kv.CreateKVMount(client, m.Mount, m.Version,
-						m.Description, m.Config, m.Options)
-				case "transit":
-					core.Logger.Info("recreating transit mount",
-						"mount", m.Mount, "version", m.Version)
-					transit.CreateTransitMount(client, m.Mount, m.Version,
-						m.Description, m.Config, m.Options)
-				default:
+				if m.Type != "kv" && m.Type != "transit" {
 					core.Logger.Error("cannot recreate mount type",
 						"type", m.Type, "version", m.Version)
 					os.Exit(1)
+				}
+				core.Logger.Info("recreating mount", "mount", m.Mount,
+					"type", m.Type, "options", m.Options)
+				if mErr := core.CreateMount(client, m); mErr != nil {
+					core.Logger.Error("could not recreate mount, skipping it",
+						"mount", m.Mount, "err", mErr)
+					failed = true
+					continue
 				}
 			} else {
 				core.Logger.Warn("could not find mount point",
@@ -150,17 +139,31 @@ func restore(dump []byte) {
 		}
 
 		core.Logger.Info("restoring mount point", "mount", m.Mount)
+		var rErr error
 		switch m.Type {
 		case "kv":
 			core.Logger.Debug("mount is a kv", "mount", m.Mount)
-			kv.RestoreKvMount(client, m.Mount, m.Paths)
+			// write in the KV version of the mount that exists now; a
+			// mount recreated above has the dump's options
+			options := m.Options
+			if target, ok := mountsList[m.Mount]; ok {
+				options = target.Options
+			}
+			rErr = kv.RestoreKvMount(client, m.Mount, options, m.Paths)
 		case "transit":
 			core.Logger.Debug("mount is a transit", "mount", m.Mount)
-			transit.RestoreTransitMount(client, m.Mount, m.Paths)
+			rErr = transit.RestoreTransitMount(client, m.Mount, m.Paths)
 		default:
 			core.Logger.Warn("unsupported mount type", "type", m.Type)
 		}
+		if rErr != nil {
+			failed = true
+		}
+	}
 
+	if failed {
+		core.Logger.Error("restore incomplete: some mounts or secrets failed, see the errors above")
+		os.Exit(1)
 	}
 }
 
@@ -209,7 +212,24 @@ func runRestore() {
 		os.Exit(1)
 	}
 
-	dumpContent, err := core.KeyRing.Decrypt(encMessage, nil, 0)
+	// without --verify-key, check against our own key only to warn when unsigned
+	verifier := &core.KeyRing
+	if core.VerifyKey != "" {
+		verifier = core.LoadVerifyKey()
+	}
+	dumpContent, err := core.KeyRing.Decrypt(encMessage, verifier, crypto.GetUnixTime())
+	var sigErr crypto.SignatureVerificationError
+	if errors.As(err, &sigErr) {
+		if core.VerifyKey != "" {
+			core.Logger.Error("dump signature check failed, not restoring",
+				"file", core.InFile, "verify-key", core.VerifyKey, "err", sigErr.Message)
+			os.Exit(1)
+		}
+		core.Logger.Warn("dump signature not verified: anyone with your public key "+
+			"could have made this file, use --verify-key to require a signature",
+			"file", core.InFile, "reason", sigErr.Message)
+		err = nil
+	}
 	if err != nil {
 		core.Logger.Error("failed decrypting input dump file",
 			"file", core.InFile, "err", err)
