@@ -1,0 +1,174 @@
+//go:build e2e
+
+// Package e2e runs the real binary through a dump and restore against a real
+// Vault. `just e2e` starts a throwaway Vault for it; any dev server works with
+// VAULT_ADDR and VAULT_TOKEN set.
+package e2e
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	vault "github.com/hashicorp/vault/api"
+)
+
+// passphrase of test/jsmith.asc
+const passphrase = "vault_dump-e2e"
+
+var mounts = map[string]*vault.MountInput{
+	"e2e-kv1": {Type: "kv", Options: map[string]string{"version": "1"},
+		Local: true, SealWrap: true, ExternalEntropyAccess: true},
+	"e2e/apps": {Type: "kv", Options: map[string]string{"version": "2"},
+		Config: vault.MountConfigInput{DefaultLeaseTTL: "1h", MaxLeaseTTL: "2h"}},
+	"e2e-transit":       {Type: "transit"},
+	"e2e-transit-empty": {Type: "transit"},
+}
+
+func TestDumpRestoreRoundTrip(t *testing.T) {
+	if os.Getenv("VAULT_ADDR") == "" {
+		t.Fatal("VAULT_ADDR is not set: run `just e2e`")
+	}
+	client, err := vault.NewClient(vault.DefaultConfig()) // reads VAULT_ADDR and VAULT_TOKEN
+	must(t, err)
+
+	bin := filepath.Join(t.TempDir(), "vault_dump")
+	build := []string{"build", "-o", bin}
+	if os.Getenv("GOCOVERDIR") != "" { // `just coverage`: the binary writes its coverage there
+		build = append(build, "-cover", "-coverpkg=github.com/PyratLabs/vault_dump/...")
+	}
+	run(t, "go", append(build, "..")...)
+
+	unmountAll(client) // leftovers from an earlier failed run
+	for path, in := range mounts {
+		must(t, client.Sys().Mount(path, in))
+	}
+
+	// the 20-digit id is on v1 because Vault's kv v2 rounds it to a float itself
+	write(t, client, "e2e-kv1/team/app", map[string]interface{}{"user": "app", "port": 5432, "id": json.Number("12345678901234567890")})
+	retry(t, func() error { // a new kv v2 mount refuses writes until its upgrade is done
+		_, err := client.Logical().Write("e2e/apps/data/db/primary", map[string]interface{}{
+			"data": map[string]interface{}{"user": "db", "port": 5432, "tls": true},
+		})
+		return err
+	})
+	write(t, client, "e2e-transit/keys/k1", map[string]interface{}{"exportable": true, "allow_plaintext_backup": true})
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	ciphertext := write(t, client, "e2e-transit/encrypt/k1", map[string]interface{}{"plaintext": hello}).Data["ciphertext"]
+
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "dump.json.asc")
+	run(t, bin, "dump", "-k", "../test/jsmith.pub", "--sign-key", "../test/jsmith.asc", "-p", passphrase, "-f", dump)
+	unsigned := filepath.Join(dir, "unsigned.json.asc")
+	run(t, bin, "dump", "-k", "../test/jsmith.pub", "-f", unsigned)
+
+	unmountAll(client)
+
+	// with --verify-key an unsigned dump is refused before anything is written
+	out, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned,
+		"--recreate-mounts", "--verify-key", "../test/jsmith.pub").CombinedOutput()
+	if err == nil {
+		t.Errorf("restoring an unsigned dump with --verify-key exited 0:\n%s", out)
+	}
+	if m, _ := client.Sys().ListMounts(); m["e2e-kv1/"] != nil {
+		t.Errorf("restoring an unsigned dump with --verify-key recreated mounts:\n%s", out)
+	}
+
+	run(t, bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--recreate-mounts",
+		"--verify-key", "../test/jsmith.pub")
+
+	// a zero exit is not proof the writes landed, so check what is in Vault now
+	assertJSON(t, "kv v1 secret", read(t, client, "e2e-kv1/team/app").Data,
+		`{"id":12345678901234567890,"port":5432,"user":"app"}`)
+	assertJSON(t, "kv v2 secret", read(t, client, "e2e/apps/data/db/primary").Data["data"],
+		`{"port":5432,"tls":true,"user":"db"}`)
+
+	restored, err := client.Sys().ListMounts()
+	must(t, err)
+	if m := restored["e2e/apps/"]; m == nil || m.Options["version"] != "2" {
+		t.Errorf("e2e/apps/ should be a kv v2 mount, got %+v", m)
+	} else if m.Config.DefaultLeaseTTL != 3600 || m.Config.MaxLeaseTTL != 7200 {
+		t.Errorf("e2e/apps/ lease TTLs: got %d/%d, want 3600/7200", m.Config.DefaultLeaseTTL, m.Config.MaxLeaseTTL)
+	}
+	if m := restored["e2e-transit-empty/"]; m == nil || m.Type != "transit" {
+		t.Errorf("e2e-transit-empty/ should be a transit mount, got %+v", m)
+	}
+	if m := restored["e2e-kv1/"]; m == nil || !m.Local || !m.SealWrap || !m.ExternalEntropyAccess {
+		t.Errorf("e2e-kv1/ should keep local, seal_wrap and external_entropy_access, got %+v", m)
+	}
+
+	plain := write(t, client, "e2e-transit/decrypt/k1", map[string]interface{}{"ciphertext": ciphertext})
+	if got := plain.Data["plaintext"]; got != hello {
+		t.Errorf("restored transit key decrypts to %v, want %s", got, hello)
+	}
+
+	// Vault refuses to restore a transit key that already exists: restore must say so
+	out, err = exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump).CombinedOutput()
+	if err == nil {
+		t.Errorf("second restore over the existing transit key exited 0:\n%s", out)
+	}
+}
+
+func unmountAll(client *vault.Client) {
+	for path := range mounts {
+		client.Sys().Unmount(path) // error when it does not exist: fine
+	}
+}
+
+func run(t *testing.T, name string, args ...string) {
+	t.Helper()
+	out, err := exec.Command(name, args...).CombinedOutput()
+	t.Logf("%s %v:\n%s", name, args[0], out)
+	if err != nil {
+		t.Fatalf("%s %v: %v", name, args[0], err)
+	}
+}
+
+func write(t *testing.T, client *vault.Client, path string, data map[string]interface{}) *vault.Secret {
+	t.Helper()
+	secret, err := client.Logical().Write(path, data)
+	must(t, err)
+	return secret
+}
+
+func read(t *testing.T, client *vault.Client, path string) *vault.Secret {
+	t.Helper()
+	secret, err := client.Logical().Read(path)
+	must(t, err)
+	if secret == nil {
+		t.Fatalf("%s: not found", path)
+	}
+	return secret
+}
+
+func assertJSON(t *testing.T, what string, got interface{}, want string) {
+	t.Helper()
+	b, err := json.Marshal(got)
+	must(t, err)
+	if string(b) != want {
+		t.Errorf("%s\n got: %s\nwant: %s", what, b, want)
+	}
+}
+
+func retry(t *testing.T, f func() error) {
+	t.Helper()
+	var err error
+	for i := 0; i < 20; i++ {
+		if err = f(); err == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatal(err)
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

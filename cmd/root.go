@@ -5,16 +5,16 @@ All rights reserved.
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:
 
-1. Redistributions of source code must retain the above copyright notice,
-   this list of conditions and the following disclaimer.
+ 1. Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
 
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
+ 2. Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
 
-3. Neither the name of the copyright holder nor the names of its contributors
-   may be used to endorse or promote products derived from this software
-   without specific prior written permission.
+ 3. Neither the name of the copyright holder nor the names of its contributors
+    may be used to endorse or promote products derived from this software
+    without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -34,30 +34,27 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"runtime"
 
 	core "github.com/PyratLabs/vault_dump/core"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 var (
-	buildDate   string = "unknown"
-	gitHash     string = "unknown"
-	goCompiler  string = runtime.Compiler
-	goVersion   string = runtime.Version()
-	platform    string = fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH)
-	showVersion bool
-	version     string = "development"
+	buildDate  string = "unknown"
+	gitHash    string = "unknown"
+	goCompiler string = runtime.Compiler
+	goVersion  string = runtime.Version()
+	platform   string = fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH)
+	version    string = "development"
 )
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
-	Use:   "vault_dump",
-	Short: "Dump and restore secrets from Hashicorp Vault",
+	Use:     "vault_dump",
+	Short:   "Dump and restore secrets from Hashicorp Vault",
+	Version: version, // cobra adds --version / -v on the root command only
 	Run: func(cmd *cobra.Command, args []string) {
-		run()
 		fmt.Println("vault_dump")
 		fmt.Println("----------")
 		fmt.Printf("  %s\n\n", cmd.Short)
@@ -70,39 +67,18 @@ func Execute() {
 }
 
 func init() {
-	viper.AutomaticEnv()
+	rootCmd.SetVersionTemplate(fmt.Sprintf(`vault_dump {{.Version}}
+  git-hash:   %s
+  build-date: %s
+  platform:   %s
+  go-version: %s (%s)
+  url:        https://github.com/PyratLabs/vault_dump
+  created by Xan Manning
+`, gitHash, buildDate, platform, goVersion, goCompiler))
 
 	rootCmd.PersistentFlags().BoolVarP(&core.LogFmt, "json", "j",
 		false, "print logs in JSON format")
 
-	rootCmd.PersistentFlags().BoolVarP(&showVersion, "version", "v",
-		false, "show vault_dump version")
-
 	rootCmd.PersistentFlags().BoolVarP(&core.Debug, "debug", "x",
 		false, "enable debug output")
-
-	core.IsRestore = false
-}
-
-func run() {
-	core.Logger = core.CreateLogger("vault_dump", core.Debug, core.LogFmt)
-
-	if showVersion {
-		core.Logger.Info("created by Xan Manning",
-			"url", "https://github.com/PyratLabs/vault_dump",
-			"version", version,
-			"git-hash", gitHash,
-			"build-date", buildDate,
-			"platform", platform,
-			"go-version", goVersion,
-			"compiler", goCompiler)
-		os.Exit(0)
-	}
-
-	core.Logger.Debug("core.Logger created")
-	core.Logger.Debug("run() called")
-
-	core.Logger.Debug("Usage() called")
-
-	core.Logger.Debug("end of command")
 }

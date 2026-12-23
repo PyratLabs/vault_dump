@@ -63,11 +63,8 @@ func init() {
 	dumpCmd.PersistentFlags().StringVarP(&core.KeyPass, "passphrase", "p",
 		"", "passphrase for private key")
 
-	dumpCmd.PersistentFlags().BoolVarP(&core.LogFmt, "json", "j",
-		false, "print logs in JSON format")
-
-	dumpCmd.PersistentFlags().BoolVarP(&core.Debug, "debug", "x",
-		false, "enable debug output")
+	dumpCmd.PersistentFlags().StringVar(&core.SignKey, "sign-key", "",
+		"private key to sign the dump with (check it with restore --verify-key)")
 }
 
 func dump() []byte {
@@ -118,6 +115,7 @@ func dump() []byte {
 	jsonOut, err := json.Marshal(dumpOut)
 	if err != nil {
 		core.Logger.Error("cannot marshal vault dump", "err", err)
+		os.Exit(1)
 	}
 
 	return jsonOut
@@ -143,13 +141,16 @@ func runDump() {
 
 	core.Logger.Info("dump has been requested", "file", core.OutFile)
 
-	core.IsRestore = false
 	core.KeyRing = core.LoadKey()
+	var signer *crypto.KeyRing // nil: the dump is not signed
+	if core.SignKey != "" {
+		signer = core.LoadSigningKey()
+	}
 	jsonOut := dump()
 
-	core.Logger.Debug("starting encryption of json")
+	core.Logger.Debug("starting encryption of json", "signed", signer != nil)
 
-	out, err := core.KeyRing.Encrypt(crypto.NewPlainMessage(jsonOut), nil)
+	out, err := core.KeyRing.Encrypt(crypto.NewPlainMessage(jsonOut), signer)
 	if err != nil {
 		core.Logger.Error("failed to encrypt dump output", "err", err)
 		os.Exit(1)
@@ -167,7 +168,8 @@ func runDump() {
 	wOErr := os.WriteFile(core.OutFile, []byte(output), 0600)
 	if wOErr != nil {
 		core.Logger.Error("failed to write output file",
-			"file", core.OutFile)
+			"file", core.OutFile, "err", wOErr)
+		os.Exit(1)
 	} else {
 		core.Logger.Info("backup file written",
 			"file", core.OutFile)
