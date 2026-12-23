@@ -59,6 +59,9 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		})
 		return err
 	})
+	write(t, client, "e2e/apps/config", map[string]interface{}{"max_versions": 7, "delete_version_after": "768h"})
+	write(t, client, "e2e/apps/metadata/db/primary", map[string]interface{}{
+		"max_versions": 3, "cas_required": true, "custom_metadata": map[string]string{"owner": "db-team"}})
 	write(t, client, "e2e-transit/keys/k1", map[string]interface{}{"exportable": true, "allow_plaintext_backup": true})
 	write(t, client, "e2e-transit/keys/nobackup", map[string]interface{}{})
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
@@ -118,6 +121,12 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	assertJSON(t, "kv v2 secret", read(t, client, "e2e/apps/data/db/primary").Data["data"],
 		`{"port":5432,"tls":true,"user":"db"}`)
 
+	assertJSON(t, "kv v2 mount settings", read(t, client, "e2e/apps/config").Data,
+		`{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7}`)
+	metadata := read(t, client, "e2e/apps/metadata/db/primary").Data
+	assertJSON(t, "kv v2 secret settings", []interface{}{metadata["max_versions"], metadata["cas_required"], metadata["custom_metadata"]},
+		`[3,true,{"owner":"db-team"}]`)
+
 	restored, err := client.Sys().ListMounts()
 	must(t, err)
 	if m := restored["e2e/apps/"]; m == nil || m.Options["version"] != "2" {
@@ -168,6 +177,15 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	assertContains(t, string(existing), "already exists", "secrets=2 transit_keys=0", `failed=["e2e-transit/k1"]`)
 	if v := read(t, client, "e2e/apps/metadata/db/primary").Data["current_version"]; v != json.Number("2") {
 		t.Errorf("restoring with cas_required should write version 2, got %v", v)
+	}
+	assertContains(t, string(existing), "settings differ from the dump, keeping them", "path=e2e/apps/")
+	if v := read(t, client, "e2e/apps/config").Data["cas_required"]; v != true {
+		t.Errorf("restore changed the settings of an existing mount: cas_required is %v", v)
+	}
+	// exits 1 because of the transit key, as above
+	exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--overwrite-settings").Run()
+	if v := read(t, client, "e2e/apps/config").Data["cas_required"]; v != false {
+		t.Errorf("--overwrite-settings did not restore the mount's settings: cas_required is %v", v)
 	}
 
 	// a mount of another type is in the way: do not write secrets into it

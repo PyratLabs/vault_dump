@@ -19,27 +19,39 @@ var (
 	EVaultAddr  string = os.Getenv("VAULT_ADDR")
 	EVaultToken string = os.Getenv("VAULT_TOKEN")
 
-	Debug         bool
-	DryRun        bool
-	IgnoreAddress bool
-	InFile        string
-	IsRestore     bool = false
-	KeyFile       []string
-	KeyRing       crypto.KeyRing
-	KeyPass       string
-	LogFmt        bool
-	Logger        hclog.Logger
-	OutFile       string
-	RecreateMount bool
-	SignKey       string
-	VaultAddr     string
-	VerifyKey     string
-	VaultToken    string
+	Debug  bool
+	DryRun bool
+	// apply a dump's KV v2 settings to mounts and secrets that already exist
+	OverwriteSettings bool
+	IgnoreAddress     bool
+	InFile            string
+	IsRestore         bool = false
+	KeyFile           []string
+	KeyRing           crypto.KeyRing
+	KeyPass           string
+	LogFmt            bool
+	Logger            hclog.Logger
+	OutFile           string
+	RecreateMount     bool
+	SignKey           string
+	VaultAddr         string
+	VerifyKey         string
+	VaultToken        string
 )
 
 type PathDump struct {
-	Path    string        `json:"path"`
-	Secrets []interface{} `json:"secrets"`
+	Path     string        `json:"path"`
+	Secrets  []interface{} `json:"secrets"`
+	Settings *KvSettings   `json:"settings,omitempty"`
+}
+
+// KvSettings are the settings of a KV v2 mount or secret. Empty means Vault's
+// defaults; a nil pointer means not known, as in dumps made up to v0.5.0.
+type KvSettings struct {
+	MaxVersions        int               `json:"max_versions,omitempty"`
+	CasRequired        bool              `json:"cas_required,omitempty"`
+	DeleteVersionAfter string            `json:"delete_version_after,omitempty"`
+	CustomMetadata     map[string]string `json:"custom_metadata,omitempty"` // secrets only
 }
 
 type MountDump struct {
@@ -50,10 +62,11 @@ type MountDump struct {
 	Options     map[string]string       `json:"options"`
 	Config      vault.MountConfigOutput `json:"config"`
 	// absent in dumps made before these were added, which reads as false
-	Local                 bool       `json:"local"`
-	SealWrap              bool       `json:"seal_wrap"`
-	ExternalEntropyAccess bool       `json:"external_entropy_access"`
-	Paths                 []PathDump `json:"paths"`
+	Local                 bool        `json:"local"`
+	SealWrap              bool        `json:"seal_wrap"`
+	ExternalEntropyAccess bool        `json:"external_entropy_access"`
+	KvConfig              *KvSettings `json:"kv_config,omitempty"` // KV v2 only
+	Paths                 []PathDump  `json:"paths"`
 	// what could not be dumped, for the summary; not part of the file
 	Skipped []string `json:"-"`
 }

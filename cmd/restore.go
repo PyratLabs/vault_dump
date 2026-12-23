@@ -77,6 +77,10 @@ func init() {
 
 	restoreCmd.PersistentFlags().BoolVar(&core.DryRun, "dry-run", false,
 		"show what would be created or overwritten, without writing to Vault")
+
+	restoreCmd.PersistentFlags().BoolVar(&core.OverwriteSettings, "overwrite-settings", false,
+		"also restore the settings of kv v2 mounts and secrets that already exist\n"+
+			"(a lower max_versions deletes old versions)")
 }
 
 func restore(dump []byte) {
@@ -169,6 +173,9 @@ func restore(dump []byte) {
 			options := m.Options
 			if mountExists {
 				options = target.Options
+			}
+			if err := kv.RestoreKvConfig(client, m.Mount, options, m.KvConfig, !mountExists, sum.plan); err != nil {
+				sum.failed = append(sum.failed, m.Mount+" (settings)")
 			}
 			failed = kv.RestoreKvMount(client, m.Mount, options, m.Paths, sum.plan)
 			sum.secrets += len(m.Paths) - len(failed)
