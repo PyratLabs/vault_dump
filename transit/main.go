@@ -1,7 +1,6 @@
 package transit
 
 import (
-	"errors"
 	"fmt"
 	"os"
 
@@ -56,6 +55,7 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 			}
 			if readKey == nil {
 				core.Logger.Warn("transit key not found, skipping", "key", rkey)
+				output.Skipped = append(output.Skipped, mount+k)
 				continue
 			}
 
@@ -76,6 +76,7 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 				}
 				if backupKey == nil {
 					core.Logger.Warn("transit key not found, skipping", "key", bkey)
+					output.Skipped = append(output.Skipped, mount+k)
 					continue
 				}
 
@@ -89,6 +90,8 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 			} else {
 				core.Logger.Warn("transit key does not allow backups, skipping it",
 					"mount", mount, "key", k)
+				output.Skipped = append(output.Skipped, mount+k)
+				continue
 			}
 
 			output.Paths = append(output.Paths, outputPath)
@@ -128,19 +131,27 @@ func RestoreTransitKeys(client *vault.Client, mount string, path string, key map
 	return wErr
 }
 
-// RestoreTransitMount returns the errors of every key that failed.
-func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDump) error {
+// RestoreTransitMount returns every key that failed, and every key the dump
+// lists without a backup of it, as dumps made up to v0.5.0 do.
+func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDump) (failed, skipped []string) {
 	core.Logger.Debug("restoreTransitMount() called")
 	var secret map[string]interface{}
-	var errs []error
 
 	for _, p := range paths {
+		if len(p.Secrets) == 0 {
+			core.Logger.Warn("the dump has no backup of this transit key, skipping it",
+				"mount", mount, "key", p.Path)
+			skipped = append(skipped, mount+p.Path)
+			continue
+		}
 		core.Logger.Info("restoring secret path",
 			"mount", mount, "path", p.Path)
 		for _, s := range p.Secrets {
 			secret = s.(map[string]interface{})
-			errs = append(errs, RestoreTransitKeys(client, mount, p.Path, secret))
+			if err := RestoreTransitKeys(client, mount, p.Path, secret); err != nil {
+				failed = append(failed, mount+p.Path)
+			}
 		}
 	}
-	return errors.Join(errs...)
+	return failed, skipped
 }

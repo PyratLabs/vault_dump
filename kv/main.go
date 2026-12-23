@@ -1,7 +1,6 @@
 package kv
 
 import (
-	"errors"
 	"os"
 	"strings"
 
@@ -103,6 +102,7 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 		}
 		if readsec == nil {
 			core.Logger.Warn("secret not found, skipping", "path", readPath)
+			output.Skipped = append(output.Skipped, secPath)
 			continue
 		}
 
@@ -112,6 +112,7 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 			data, _ = readsec.Data["data"].(map[string]interface{})
 			if data == nil { // restoring it would write {} and bring it back
 				core.Logger.Warn("latest version is deleted, skipping", "path", readPath)
+				output.Skipped = append(output.Skipped, secPath)
 				continue
 			}
 		}
@@ -158,11 +159,10 @@ func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, sec
 }
 
 // RestoreKvMount writes paths into a kv mount that has the given options.
-// It returns the errors of every path that failed.
-func RestoreKvMount(client *vault.Client, mount string, options map[string]string, paths []core.PathDump) error {
+// It returns every path that failed.
+func RestoreKvMount(client *vault.Client, mount string, options map[string]string, paths []core.PathDump) (failed []string) {
 	core.Logger.Debug("restoreKvMount() called")
 	var secrets []map[string]interface{}
-	var errs []error
 	v2 := isV2(options)
 
 	for _, p := range paths {
@@ -171,9 +171,11 @@ func RestoreKvMount(client *vault.Client, mount string, options map[string]strin
 		for _, s := range p.Secrets {
 			secrets = append(secrets, s.(map[string]interface{}))
 		}
-		errs = append(errs, RestoreKvPath(client, mount, p.Path, v2, secrets))
+		if err := RestoreKvPath(client, mount, p.Path, v2, secrets); err != nil {
+			failed = append(failed, p.Path)
+		}
 
 		secrets = nil
 	}
-	return errors.Join(errs...)
+	return failed
 }
