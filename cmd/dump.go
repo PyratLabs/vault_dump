@@ -35,6 +35,7 @@ import (
 	"os"
 	"time"
 
+	"filippo.io/age"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	core "github.com/PyratLabs/vault_dump/core"
 	kv "github.com/PyratLabs/vault_dump/kv"
@@ -55,7 +56,7 @@ func init() {
 	rootCmd.AddCommand(dumpCmd)
 
 	dumpCmd.PersistentFlags().StringSliceVarP(&core.KeyFile, "key", "k",
-		nil, "gpg key(s) to use for encryption")
+		nil, "gpg or age key file(s) to use for encryption")
 
 	dumpCmd.PersistentFlags().StringVarP(&core.OutFile, "file", "f",
 		"", "output file for dump")
@@ -64,7 +65,7 @@ func init() {
 		"", "passphrase for private key")
 
 	dumpCmd.PersistentFlags().StringVar(&core.SignKey, "sign-key", "",
-		"private key to sign the dump with (check it with restore --verify-key)")
+		"gpg private key to sign the dump with, also for age (check it with restore --verify-key)")
 }
 
 func dump() []byte {
@@ -121,6 +122,14 @@ func dump() []byte {
 	return jsonOut
 }
 
+func encryptGPG(jsonOut []byte, signer *crypto.KeyRing) (string, error) {
+	out, err := core.KeyRing.Encrypt(crypto.NewPlainMessage(jsonOut), signer)
+	if err != nil {
+		return "", err
+	}
+	return out.GetArmored()
+}
+
 func runDump() {
 	core.Logger = core.CreateLogger("vault_dump", core.Debug, core.LogFmt)
 
@@ -141,28 +150,41 @@ func runDump() {
 
 	core.Logger.Info("dump has been requested", "file", core.OutFile)
 
-	core.KeyRing = core.LoadKey()
+	useAge, err := core.UsesAgeKeys()
+	if err != nil {
+		core.Logger.Error("unable to use keys", "err", err)
+		os.Exit(1)
+	}
+	var recipients []age.Recipient
+	if useAge {
+		recipients, err = core.LoadAgeRecipients()
+		if err != nil {
+			core.Logger.Error("unable to load age keys", "err", err)
+			os.Exit(1)
+		}
+	} else {
+		core.KeyRing = core.LoadKey()
+	}
 	var signer *crypto.KeyRing // nil: the dump is not signed
 	if core.SignKey != "" {
 		signer = core.LoadSigningKey()
 	}
 	jsonOut := dump()
 
-	core.Logger.Debug("starting encryption of json", "signed", signer != nil)
+	core.Logger.Debug("starting encryption of json", "signed", signer != nil, "age", useAge)
 
-	out, err := core.KeyRing.Encrypt(crypto.NewPlainMessage(jsonOut), signer)
+	var output string
+	if useAge {
+		output, err = core.EncryptAge(jsonOut, recipients, signer)
+	} else {
+		output, err = encryptGPG(jsonOut, signer)
+	}
 	if err != nil {
 		core.Logger.Error("failed to encrypt dump output", "err", err)
 		os.Exit(1)
 	} else {
 		core.Logger.Info("encrypted json file with keys",
 			"keys", core.KeyFile)
-	}
-
-	output, err := out.GetArmored()
-	if err != nil {
-		core.Logger.Error("failed to get armoured dump output", "err", err)
-		os.Exit(1)
 	}
 
 	wOErr := os.WriteFile(core.OutFile, []byte(output), 0600)

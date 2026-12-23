@@ -36,6 +36,7 @@ import (
 	"errors"
 	"os"
 
+	"filippo.io/age"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	core "github.com/PyratLabs/vault_dump/core"
 	kv "github.com/PyratLabs/vault_dump/kv"
@@ -56,7 +57,7 @@ func init() {
 	rootCmd.AddCommand(restoreCmd)
 
 	restoreCmd.PersistentFlags().StringSliceVarP(&core.KeyFile, "key", "k",
-		nil, "gpg key to use (private key required for decryption)")
+		nil, "gpg or age key file to use (private key required for decryption)")
 
 	restoreCmd.PersistentFlags().StringVarP(&core.InFile, "file", "f",
 		"", "input file for restore")
@@ -68,7 +69,7 @@ func init() {
 		"", "passphrase for private key")
 
 	restoreCmd.PersistentFlags().StringVar(&core.VerifyKey, "verify-key", "",
-		"public key the dump must be signed with (see dump --sign-key)")
+		"gpg public key the dump must be signed with, also for age (see dump --sign-key)")
 
 	restoreCmd.PersistentFlags().BoolVarP(&core.RecreateMount,
 		"recreate-mounts", "r", false,
@@ -167,6 +168,26 @@ func restore(dump []byte) {
 	}
 }
 
+// decryptGPG returns the content together with a SignatureVerificationError
+// when only the signature check failed.
+func decryptGPG(encDump []byte, verifier *crypto.KeyRing) ([]byte, error) {
+	if core.IsAgeFile(encDump) {
+		return nil, errors.New("the dump is encrypted with age but --key is a GPG key")
+	}
+	encMessage, err := crypto.NewPGPMessageFromArmored(string(encDump))
+	if err != nil {
+		return nil, err
+	}
+	if verifier == nil { // check against our own key only to warn when unsigned
+		verifier = &core.KeyRing
+	}
+	content, err := core.KeyRing.Decrypt(encMessage, verifier, crypto.GetUnixTime())
+	if content == nil {
+		return nil, err
+	}
+	return []byte(content.GetString()), err
+}
+
 func runRestore() {
 	core.Logger = core.CreateLogger("vault_dump", core.Debug, core.LogFmt)
 
@@ -195,7 +216,21 @@ func runRestore() {
 	core.Logger.Info("restore has been requested", "file", core.InFile)
 
 	core.IsRestore = true
-	core.KeyRing = core.LoadKey()
+	useAge, err := core.UsesAgeKeys()
+	if err != nil {
+		core.Logger.Error("unable to use key", "err", err)
+		os.Exit(1)
+	}
+	var identities []age.Identity
+	if useAge {
+		identities, err = core.LoadAgeIdentities()
+		if err != nil {
+			core.Logger.Error("unable to load age key", "err", err)
+			os.Exit(1)
+		}
+	} else {
+		core.KeyRing = core.LoadKey()
+	}
 
 	encDump, err := os.ReadFile(core.InFile)
 	if err != nil {
@@ -206,18 +241,16 @@ func runRestore() {
 		core.Logger.Info("encrypted input file read", "file", core.InFile)
 	}
 
-	encMessage, err := crypto.NewPGPMessageFromArmored(string(encDump))
-	if err != nil {
-		core.Logger.Error("failed to parse ciphertext", "err", err)
-		os.Exit(1)
-	}
-
-	// without --verify-key, check against our own key only to warn when unsigned
-	verifier := &core.KeyRing
+	var verifier *crypto.KeyRing
 	if core.VerifyKey != "" {
 		verifier = core.LoadVerifyKey()
 	}
-	dumpContent, err := core.KeyRing.Decrypt(encMessage, verifier, crypto.GetUnixTime())
+	var dumpContent []byte
+	if useAge {
+		dumpContent, err = core.DecryptAge(encDump, identities, verifier)
+	} else {
+		dumpContent, err = decryptGPG(encDump, verifier)
+	}
 	var sigErr crypto.SignatureVerificationError
 	if errors.As(err, &sigErr) {
 		if core.VerifyKey != "" {
@@ -238,7 +271,7 @@ func runRestore() {
 		core.Logger.Info("decrypted input dump file", "file", core.InFile)
 	}
 
-	restore([]byte(dumpContent.GetString()))
+	restore(dumpContent)
 
 	core.Logger.Debug("end of command")
 }
