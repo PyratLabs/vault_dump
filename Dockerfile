@@ -8,7 +8,7 @@ RUN apk add --no-cache git just \
     && just linux-amd64 \
     && adduser -D -g '' vault_dump
 
-FROM alpine:3.22
+FROM alpine:3.25
 
 COPY --from=builder /build/vault_dump/build/vault_dump-linux-amd64 /usr/bin/vault_dump
 COPY --from=builder /etc/passwd /etc/passwd
