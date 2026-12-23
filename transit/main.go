@@ -3,6 +3,7 @@ package transit
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/PyratLabs/vault_dump/core"
 	vault "github.com/hashicorp/vault/api"
@@ -32,8 +33,14 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 
 	keysPath = fmt.Sprintf("%skeys", mount)
 
-	transitKeys, tErr := client.Logical().List(keysPath)
-	if tErr != nil {
+	whole, selected := core.Select(mount)
+	if !whole { // no need to list: a token may not be allowed to
+		for _, p := range selected {
+			if !strings.HasSuffix(p, "/") { // transit has no folders
+				transitSecret.Keys = append(transitSecret.Keys, strings.TrimPrefix(p, mount))
+			}
+		}
+	} else if transitKeys, tErr := client.Logical().List(keysPath); tErr != nil {
 		core.Logger.Error("cannot list transit keys",
 			"mount", mount, "err", tErr)
 		os.Exit(1)
@@ -42,61 +49,61 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 		if munErr != nil {
 			core.Logger.Error("json marshal/unmarshal failed", "err", munErr)
 		}
+	}
 
-		for _, k := range transitSecret.Keys {
-			outputPath.Path = k
-			rkey := fmt.Sprintf("%skeys/%s", mount, k)
-			bkey := fmt.Sprintf("%sbackup/%s", mount, k)
-			readKey, rErr := client.Logical().Read(rkey)
-			if rErr != nil {
-				core.Logger.Error("failed to read keys",
-					"key", rkey, "err", rErr)
+	for _, k := range transitSecret.Keys {
+		outputPath.Path = k
+		rkey := fmt.Sprintf("%skeys/%s", mount, k)
+		bkey := fmt.Sprintf("%sbackup/%s", mount, k)
+		readKey, rErr := client.Logical().Read(rkey)
+		if rErr != nil {
+			core.Logger.Error("failed to read keys",
+				"key", rkey, "err", rErr)
+			os.Exit(1)
+		}
+		if readKey == nil {
+			core.Logger.Warn("transit key not found, skipping", "key", rkey)
+			output.Skipped = append(output.Skipped, mount+k)
+			continue
+		}
+
+		ukMunErr := core.MarshalUnmarshal(readKey.Data, &transitKeyOptions)
+		if ukMunErr != nil {
+			core.Logger.Error("json marshal/unmarshal failed",
+				"err", ukMunErr)
+		}
+
+		if transitKeyOptions.AllowBackup {
+			core.Logger.Info("backing up transit key",
+				"mount", mount, "key", k)
+			backupKey, bErr := client.Logical().Read(bkey)
+			if bErr != nil {
+				core.Logger.Error("failed to backup key",
+					"key", k, "err", bErr)
 				os.Exit(1)
 			}
-			if readKey == nil {
-				core.Logger.Warn("transit key not found, skipping", "key", rkey)
+			if backupKey == nil {
+				core.Logger.Warn("transit key not found, skipping", "key", bkey)
 				output.Skipped = append(output.Skipped, mount+k)
 				continue
 			}
 
-			ukMunErr := core.MarshalUnmarshal(readKey.Data, &transitKeyOptions)
-			if ukMunErr != nil {
+			bMunErr := core.MarshalUnmarshal(backupKey.Data, &keyBackup)
+			if bMunErr != nil {
 				core.Logger.Error("json marshal/unmarshal failed",
-					"err", ukMunErr)
+					"err", bMunErr)
 			}
 
-			if transitKeyOptions.AllowBackup {
-				core.Logger.Info("backing up transit key",
-					"mount", mount, "key", k)
-				backupKey, bErr := client.Logical().Read(bkey)
-				if bErr != nil {
-					core.Logger.Error("failed to backup key",
-						"key", k, "err", bErr)
-					os.Exit(1)
-				}
-				if backupKey == nil {
-					core.Logger.Warn("transit key not found, skipping", "key", bkey)
-					output.Skipped = append(output.Skipped, mount+k)
-					continue
-				}
-
-				bMunErr := core.MarshalUnmarshal(backupKey.Data, &keyBackup)
-				if bMunErr != nil {
-					core.Logger.Error("json marshal/unmarshal failed",
-						"err", bMunErr)
-				}
-
-				outputPath.Secrets = append(outputPath.Secrets, keyBackup)
-			} else {
-				core.Logger.Warn("transit key does not allow backups, skipping it",
-					"mount", mount, "key", k)
-				output.Skipped = append(output.Skipped, mount+k)
-				continue
-			}
-
-			output.Paths = append(output.Paths, outputPath)
-			outputPath.Secrets = nil
+			outputPath.Secrets = append(outputPath.Secrets, keyBackup)
+		} else {
+			core.Logger.Warn("transit key does not allow backups, skipping it",
+				"mount", mount, "key", k)
+			output.Skipped = append(output.Skipped, mount+k)
+			continue
 		}
+
+		output.Paths = append(output.Paths, outputPath)
+		outputPath.Secrets = nil
 	}
 
 	return output

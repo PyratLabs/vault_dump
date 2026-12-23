@@ -28,6 +28,7 @@ transit/ (transit, 1 transit key)
 
 `
 	for name, tt := range map[string]struct{ json, want string }{
+		"partial dump":      {head + `,"skipped":[],"only":["apps/","transit/k1"]}`, strings.Replace(body, "Contents:", "Only:       apps/, transit/k1\nContents:", 1) + "Not in this dump: nothing was skipped\n"},
 		"something skipped": {head + `,"skipped":["transit/nobackup","ssh/"]}`, body + "Not in this dump:\n  ssh/\n  transit/nobackup\n"},
 		"nothing skipped":   {head + `,"skipped":[]}`, body + "Not in this dump: nothing was skipped\n"},
 		"older dump":        {head + `}`, body + "Not in this dump: not recorded, the dump was made with v0.6.0 or older\n"},

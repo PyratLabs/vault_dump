@@ -68,6 +68,8 @@ func init() {
 
 	dumpCmd.PersistentFlags().StringVar(&core.SignKey, "sign-key", "",
 		"gpg private key to sign the dump with, also for age (check it with restore --verify-key)")
+
+	dumpCmd.PersistentFlags().StringArrayVar(&core.Paths, "path", nil, core.PathUsage)
 }
 
 func dump() ([]byte, summary) {
@@ -100,6 +102,10 @@ func dump() ([]byte, summary) {
 				"options", mount.Options,
 				"config", mount.Config)
 
+			if whole, selected := core.Select(path); !whole && len(selected) == 0 {
+				continue
+			}
+
 			switch mount.Type {
 			case "kv":
 				core.Logger.Info("performing kv dump", "path", path)
@@ -126,6 +132,11 @@ func dump() ([]byte, summary) {
 	}
 	sum.mounts = len(dumpOut.Mounts)
 	dumpOut.Skipped = append([]string{}, sum.skipped...) // not nil: it is recorded
+	dumpOut.Only = core.Paths
+	if err := core.CheckPaths(dumpOut); err != nil {
+		core.Logger.Error("not writing a dump", "err", err)
+		os.Exit(1)
+	}
 
 	jsonOut, err := json.Marshal(dumpOut)
 	if err != nil {

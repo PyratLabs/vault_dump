@@ -82,8 +82,6 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	ageUnsigned := filepath.Join(dir, "unsigned.json.age")
 	run(t, bin, "dump", "-k", agePub, "-f", ageUnsigned)
 
-	unmountAll(client)
-
 	// inspect needs no Vault, and prints its report alone on stdout
 	inspect := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, append([]string{"inspect", "-p", passphrase}, args...)...)
@@ -117,6 +115,49 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	if out, err := inspect("-k", "../test/jsmith.asc", "-f", unsigned, "--verify-key", "../test/jsmith.pub"); err == nil || out != "" {
 		t.Errorf("inspecting an unsigned dump with --verify-key: want exit 1 and no report, got err %v:\n%s", err, out)
 	}
+
+	out, err = inspect("-k", "../test/jsmith.asc", "-f", dump, "--path", "e2e-transit/k1")
+	must(t, err)
+	assertContains(t, out, "Contents:   1 mount, 0 secrets, 1 transit key\n", "Not in this dump: nothing was skipped\n")
+
+	// a token that may only read one folder and one transit key can dump those
+	must(t, client.Sys().PutPolicy("e2e-narrow", `
+		path "sys/mounts" { capabilities = ["read"] }
+		path "e2e/apps/data/db/*" { capabilities = ["read"] }
+		path "e2e/apps/metadata/db/*" { capabilities = ["read", "list"] }
+		path "e2e-transit/keys/k1" { capabilities = ["read"] }
+		path "e2e-transit/backup/k1" { capabilities = ["read"] }`))
+	token, err := client.Auth().Token().Create(&vault.TokenCreateRequest{Policies: []string{"e2e-narrow"}})
+	must(t, err)
+	partial := filepath.Join(dir, "partial.json.asc")
+	narrowDump := func(paths ...string) (string, error) {
+		args := []string{"dump", "-k", "../test/jsmith.pub", "-f", partial}
+		for _, p := range paths {
+			args = append(args, "--path", p)
+		}
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "VAULT_TOKEN="+token.Auth.ClientToken)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err = narrowDump("e2e/apps/db/", "e2e-transit/k1")
+	if err != nil {
+		t.Errorf("dumping selected paths with a narrow token: %v\n%s", err, out)
+	}
+	assertContains(t, out, "mounts=2 secrets=1 transit_keys=1")
+	before, err := os.ReadFile(partial)
+	must(t, err)
+	if out, err = narrowDump("e2e/apps/db/", "e2e/apps/db/nope"); err == nil {
+		t.Errorf("a --path that matches nothing exited 0:\n%s", out)
+	}
+	if after, _ := os.ReadFile(partial); string(after) != string(before) {
+		t.Error("a --path that matches nothing replaced the dump file")
+	}
+	out, err = inspect("-k", "../test/jsmith.asc", "-f", partial)
+	must(t, err)
+	assertContains(t, out, "Only:       e2e/apps/db/, e2e-transit/k1\n", "2 mounts, 1 secret, 1 transit key\n")
+
+	unmountAll(client)
 
 	// with --verify-key an unsigned dump is refused before anything is written
 	refused, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned,
@@ -221,6 +262,32 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	if v := read(t, client, "e2e/apps/config").Data["cas_required"]; v != false {
 		t.Errorf("--overwrite-settings did not restore the mount's settings: cas_required is %v", v)
 	}
+
+	// restore one secret: nothing else is touched, not even the settings of its mount
+	write(t, client, "e2e/apps/config", map[string]interface{}{"cas_required": true})
+	write(t, client, "e2e-kv1/team/app", map[string]interface{}{"user": "newer-value"})
+	one := []string{"restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--overwrite-settings", "--path", "e2e/apps/db/primary"}
+	out = run(t, bin, one...)
+	assertContains(t, out, "restore summary: mounts=1 secrets=1 transit_keys=0")
+	assertJSON(t, "secret that was not selected", read(t, client, "e2e-kv1/team/app").Data, `{"user":"newer-value"}`)
+	if v := read(t, client, "e2e/apps/config").Data["cas_required"]; v != true {
+		t.Errorf("restoring one secret changed the settings of its mount: cas_required is %v", v)
+	}
+	// into an empty Vault, only its mount is created, with its settings
+	unmountAll(client)
+	typo, err := exec.Command(bin, append(one, "--recreate-mounts", "--path", "e2e/apps/db/primry")...).CombinedOutput()
+	if err == nil {
+		t.Errorf("a --path that matches nothing exited 0:\n%s", typo)
+	}
+	if m, _ := client.Sys().ListMounts(); m["e2e/apps/"] != nil {
+		t.Errorf("a --path that matches nothing did not stop the restore:\n%s", typo)
+	}
+	run(t, bin, append(one, "--recreate-mounts")...)
+	if m, _ := client.Sys().ListMounts(); m["e2e/apps/"] == nil || m["e2e-kv1/"] != nil || m["e2e-transit/"] != nil {
+		t.Errorf("want only e2e/apps/ recreated, got %v", m)
+	}
+	assertJSON(t, "settings of a recreated mount", read(t, client, "e2e/apps/config").Data,
+		`{"cas_required":false,"delete_version_after":"768h0m0s","max_versions":7}`)
 
 	// a mount of another type is in the way: do not write secrets into it
 	unmountAll(client)
