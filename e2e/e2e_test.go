@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,10 +107,15 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("restored transit key decrypts to %v, want %s", got, hello)
 	}
 
-	// Vault refuses to restore a transit key that already exists: restore must say so
-	out, err = exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump).CombinedOutput()
+	// Vault refuses to restore a transit key that already exists: restore must say so.
+	// The unsigned dump without --verify-key is how every older dump restores: it must
+	// get past decryption with a warning to reach that error.
+	out, err = exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned).CombinedOutput()
 	if err == nil {
 		t.Errorf("second restore over the existing transit key exited 0:\n%s", out)
+	}
+	if !strings.Contains(string(out), "already exists") {
+		t.Errorf("unsigned dump without --verify-key did not get to the restore:\n%s", out)
 	}
 }
 
