@@ -126,4 +126,4 @@ jobs:
         with:
           files: |
             LICENSE
-            build/*
+            build/vault_dump-*
