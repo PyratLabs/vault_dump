@@ -116,6 +116,20 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("inspecting an unsigned dump with --verify-key: want exit 1 and no report, got err %v:\n%s", err, out)
 	}
 
+	// the passphrase from a file, for a GPG and an age key; never together with the flag
+	passFile := filepath.Join(dir, "passphrase")
+	must(t, os.WriteFile(passFile, []byte(passphrase+"\n"), 0600))
+	run(t, bin, "inspect", "-k", "../test/jsmith.asc", "-f", dump, "--passphrase-file", passFile)
+	run(t, bin, "inspect", "-k", ageKey, "-f", ageDump, "--passphrase-file", passFile)
+	if out, err := inspect("-k", "../test/jsmith.asc", "-f", dump, "--passphrase-file", passFile); err == nil {
+		t.Errorf("--passphrase and --passphrase-file together exited 0:\n%s", out)
+	}
+	none, err := exec.Command(bin, "inspect", "-k", "../test/jsmith.asc", "-f", dump).CombinedOutput()
+	if err == nil {
+		t.Errorf("a locked key without a passphrase or terminal exited 0:\n%s", none)
+	}
+	assertContains(t, string(none), "--passphrase-file")
+
 	out, err = inspect("-k", "../test/jsmith.asc", "-f", dump, "--path", "e2e-transit/k1")
 	must(t, err)
 	assertContains(t, out, "Contents:   1 mount, 0 secrets, 1 transit key\n", "Not in this dump: nothing was skipped\n")

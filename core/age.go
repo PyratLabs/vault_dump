@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -121,10 +120,9 @@ func readAgeKey(keyfile string) ([]byte, error) {
 		return data, err
 	}
 
-	pass := cmp.Or(KeyPass, EPassPhrase)
-	if pass == "" {
-		return nil, fmt.Errorf("cannot unlock key %s, no passphrase specified "+
-			"(--passphrase|-p|VAULT_DUMP_PASSPHRASE)", keyfile)
+	pass, err := passphrase(keyfile)
+	if err != nil {
+		return nil, fmt.Errorf("cannot unlock key %s: %w", keyfile, err)
 	}
 	id, err := age.NewScryptIdentity(pass)
 	if err != nil {

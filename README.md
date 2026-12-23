@@ -71,29 +71,26 @@ Example dump command using multiple public keys, one `--key` for each:
     --key=you.at.email.com.pub
 ```
 
-Example dump command using a private key (not recommended). The passphrase can
-also be specified with the `VAULT_DUMP_PASSPHRASE` environment variable:
+Example dump command using a private key (not recommended). If the key has a
+passphrase, you are [asked for it](#passphrases):
 
 ```bash
 ./vault_dump \
     dump \
     --file="$(date +%s).json.asc" \
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe" \
     --key=me.at.email.com.asc
 ```
 
 Example dump command that also signs the dump, so a restore can check who made
 it (anyone with your public key can create a dump encrypted to you).
-`--sign-key` is a private key, e.g. one kept only for signing, and
-`--passphrase` is the passphrase of that key:
+`--sign-key` is a private key, e.g. one kept only for signing:
 
 ```bash
 ./vault_dump \
     dump \
     --file="$(date +%s).json.asc" \
     --key=me.at.email.com.pub \
-    --sign-key=backup-host.asc \
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe"
+    --sign-key=backup-host.asc
 ```
 
 The dump ends with a summary: how many mounts, secrets and transit keys are in
@@ -118,7 +115,7 @@ shows paths only, never the content of a secret:
 
 ```bash
 ./vault_dump inspect --file="somedump.json.asc" --key=me@email.com.asc \
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe" --verify-key=backup-host.pub
+    --verify-key=backup-host.pub
 ```
 
 ```text
@@ -161,8 +158,6 @@ To restore a dump, you will need the following:
 Example command, where:
 
   - `--key` is a private key.
-  - `--passphrase` can also be specified with the `VAULT_DUMP_PASSPHRASE`
-    environment variable.
   - `--verify-key` is optional: it refuses dumps not signed by this key.
   - `--recreate-mounts` is optional: it attempts to re-create mounts from a dump.
 
@@ -170,7 +165,6 @@ Example command, where:
 ./vault_dump \
     restore \
     --file="somedump.json.asc" \
-    --passphrase="yo_r-Str0ng-Pa55-phRaSe" \
     --key=me@email.com.asc \
     --verify-key=backup-host.pub \
     --recreate-mounts
@@ -241,6 +235,29 @@ Use the paths that `inspect` shows, as often as you need:
     except for `sys/mounts`. The dump records the `--path` values, and `inspect`
     shows them as `Only`, so that it is not taken for a full backup.
 
+### Passphrases
+
+If a private key has a passphrase, `vault_dump` takes it from the first of these
+that is used:
+
+  1. `--passphrase`. Avoid it: other users can see it in the process list while
+     `vault_dump` runs, and it ends up in your shell history.
+  2. `--passphrase-file`, e.g. for cron jobs. Make the file readable only by you
+     (`chmod 600`). One line break at the end is ignored.
+  3. The `VAULT_DUMP_PASSPHRASE` environment variable.
+  4. A prompt, if you are at a terminal. In a container this needs
+     `docker run -it`.
+
+The first three are used for every key that needs a passphrase. The prompt asks
+for each key, so `--key` and `--sign-key` can have different ones.
+
+In bash and zsh the passphrase can also come from a password manager:
+
+```bash
+./vault_dump inspect --file="somedump.json.asc" --key=me@email.com.asc \
+    --passphrase-file <(pass show backup-key)
+```
+
 ### Using age keys
 
 `--key` also takes [age](https://age-encryption.org) key files, for `dump` and
@@ -253,16 +270,14 @@ age-keygen -pq | age -p > backup.key
 age -d backup.key | age-keygen -y > backup.pub
 ```
 
-age cannot sign, so `--sign-key` and `--verify-key` take GPG keys here too.
-`--passphrase` unlocks the GPG signing key for `dump`, and the age key for
-`restore`:
+age cannot sign, so `--sign-key` and `--verify-key` take GPG keys here too:
 
 ```bash
 ./vault_dump dump --file=dump.json.age --key=backup.pub \
-    --sign-key=backup-host.asc --passphrase="passphrase of backup-host.asc"
+    --sign-key=backup-host.asc
 
 ./vault_dump restore --file=dump.json.age --key=backup.key \
-    --verify-key=backup-host.pub --passphrase="passphrase of backup.key"
+    --verify-key=backup-host.pub
 ```
 
 The signature is inside the encrypted file. To check it without `vault_dump`:

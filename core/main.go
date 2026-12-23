@@ -32,6 +32,7 @@ var (
 	LogFmt            bool
 	Logger            hclog.Logger
 	OutFile           string
+	PassFile          string
 	Paths             []string // --path, empty means everything
 	RecreateMount     bool
 	SignKey           string
@@ -211,10 +212,6 @@ func newKeyRing(key *crypto.Key) *crypto.KeyRing {
 
 // readKey reads an armored key file and unlocks it if it is a locked private key.
 func readKey(keyfile string) *crypto.Key {
-	if KeyPass == "" && EPassPhrase != "" {
-		KeyPass = EPassPhrase
-	}
-
 	raw_key, err := os.ReadFile(keyfile)
 	if err != nil {
 		Logger.Error("unable to read file", "key", keyfile, "err", err)
@@ -239,16 +236,15 @@ func readKey(keyfile string) *crypto.Key {
 		if isLocked {
 			Logger.Debug("key information", "locked", "true")
 
-			if KeyPass == "" {
-				Logger.Error("cannot unlock key," +
-					"no passphrase specified" +
-					"(--passphrase|-p|VAULT_DUMP_PASSPHRASE)")
+			pass, err := passphrase(keyfile)
+			if err != nil {
+				Logger.Error("cannot unlock key", "key", keyfile, "err", err)
 				os.Exit(1)
 			}
 
-			key, err = key.Unlock([]byte(KeyPass))
+			key, err = key.Unlock([]byte(pass))
 			if err != nil {
-				Logger.Error("unable to unlock key", "err", err)
+				Logger.Error("unable to unlock key", "key", keyfile, "err", err)
 				os.Exit(1)
 			}
 

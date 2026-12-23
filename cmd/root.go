@@ -62,6 +62,17 @@ var rootCmd = &cobra.Command{
 	},
 }
 
+// addPassphraseFlags adds the ways to unlock a private key to a command.
+func addPassphraseFlags(cmd *cobra.Command) {
+	cmd.PersistentFlags().StringVarP(&core.KeyPass, "passphrase", "p", "",
+		"passphrase for private key (other users can see it in the process list)")
+
+	cmd.PersistentFlags().StringVar(&core.PassFile, "passphrase-file", "",
+		"file with the passphrase for private key (default: VAULT_DUMP_PASSPHRASE, or ask)")
+
+	cmd.MarkFlagsMutuallyExclusive("passphrase", "passphrase-file")
+}
+
 func Execute() {
 	cobra.CheckErr(rootCmd.Execute())
 }

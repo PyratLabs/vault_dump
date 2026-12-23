@@ -63,8 +63,7 @@ func init() {
 	dumpCmd.PersistentFlags().StringVarP(&core.OutFile, "file", "f",
 		"", "output file for dump")
 
-	dumpCmd.PersistentFlags().StringVarP(&core.KeyPass, "passphrase", "p",
-		"", "passphrase for private key")
+	addPassphraseFlags(dumpCmd)
 
 	dumpCmd.PersistentFlags().StringVar(&core.SignKey, "sign-key", "",
 		"gpg private key to sign the dump with, also for age (check it with restore --verify-key)")
