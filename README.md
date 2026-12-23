@@ -375,11 +375,20 @@ age -d -i backup.key dump.json.age | gpg --verify
 
 ### Container image
 
-You can download the container image from hub.docker.com:
+You can download the container image, for x86-64 and arm64, from hub.docker.com:
 
 ```bash
 docker pull pyratlabs/vault-dump:latest
 podman pull docker.io/pyratlabs/vault-dump:latest
+```
+
+Mount the files it needs. `--file -` writes the dump to stdout, so the container needs no
+writable directory. For example, for a Vault with a private CA:
+
+```bash
+docker run --rm -e VAULT_ADDR -e VAULT_TOKEN -e VAULT_CACERT=/ca.pem \
+    -v "$PWD/ca.pem:/ca.pem:ro" -v "$PWD/key.pub:/key.pub:ro" \
+    pyratlabs/vault-dump:latest dump -k /key.pub -f - > dump.json.asc
 ```
 
 ## License
