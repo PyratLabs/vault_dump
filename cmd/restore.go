@@ -65,8 +65,7 @@ func init() {
 	restoreCmd.PersistentFlags().BoolVarP(&core.IgnoreAddress,
 		"ignore-address", "i", false, "ignore mismatched restore address")
 
-	restoreCmd.PersistentFlags().StringVarP(&core.KeyPass, "passphrase", "p",
-		"", "passphrase for private key")
+	addPassphraseFlags(restoreCmd)
 
 	restoreCmd.PersistentFlags().StringVar(&core.VerifyKey, "verify-key", "",
 		"gpg public key the dump must be signed with, also for age (see dump --sign-key)")

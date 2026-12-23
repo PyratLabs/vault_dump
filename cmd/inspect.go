@@ -34,8 +34,7 @@ func init() {
 	inspectCmd.PersistentFlags().StringVarP(&core.InFile, "file", "f",
 		"", "dump file to inspect")
 
-	inspectCmd.PersistentFlags().StringVarP(&core.KeyPass, "passphrase", "p",
-		"", "passphrase for private key")
+	addPassphraseFlags(inspectCmd)
 
 	inspectCmd.PersistentFlags().StringVar(&core.VerifyKey, "verify-key", "",
 		"gpg public key the dump must be signed with, also for age (see dump --sign-key)")
