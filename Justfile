@@ -13,6 +13,11 @@ vault_image := "docker.io/hashicorp/vault:2.2.3@sha256:df86384e9c87a4b5fdabfd744
 vault_container := "vault-dump-e2e"
 vault_addr := "http://127.0.0.1:18200"
 
+# Show the available recipes
+[private]
+default:
+    @"{{ just_executable() }}" --justfile "{{ justfile() }}" --list
+
 # Build release binaries for every platform
 all: clean linux windows darwin
 
