@@ -30,8 +30,6 @@ POSSIBILITY OF SUCH DAMAGE.
 */
 package cmd
 
-// docker run --rm --cap-add=IPC_LOCK -d -p 127.0.0.1:8201:8200 --name=dev-vault vault:1.8.2
-
 import (
 	"fmt"
 	"runtime"

@@ -110,14 +110,10 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 }
 
 func RestoreTransitKeys(client *vault.Client, mount string, path string, key map[string]interface{}, plan *core.Plan) error {
-	var payload = make(map[string]interface{})
 	var keyPath string
 
 	core.Logger.Debug("restoreTransitKeys() called")
 
-	for k, v := range key {
-		payload[k] = v
-	}
 	keyPath = fmt.Sprintf("%srestore/%s", mount, path)
 
 	// Vault answers a restore over an existing key with a 500, which the
@@ -144,7 +140,7 @@ func RestoreTransitKeys(client *vault.Client, mount string, path string, key map
 		return nil
 	}
 
-	_, wErr := client.Logical().Write(keyPath, payload)
+	_, wErr := client.Logical().Write(keyPath, key)
 	if wErr != nil {
 		core.Logger.Error("failed to restore transit key",
 			"path", keyPath, "err", wErr)
