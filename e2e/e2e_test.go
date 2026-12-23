@@ -60,12 +60,15 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		return err
 	})
 	write(t, client, "e2e-transit/keys/k1", map[string]interface{}{"exportable": true, "allow_plaintext_backup": true})
+	write(t, client, "e2e-transit/keys/nobackup", map[string]interface{}{})
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	ciphertext := write(t, client, "e2e-transit/encrypt/k1", map[string]interface{}{"plaintext": hello}).Data["ciphertext"]
 
 	dir := t.TempDir()
 	dump := filepath.Join(dir, "dump.json.asc")
-	run(t, bin, "dump", "-k", "../test/jsmith.pub", "--sign-key", "../test/jsmith.asc", "-p", passphrase, "-f", dump)
+	out := run(t, bin, "dump", "-k", "../test/jsmith.pub", "--sign-key", "../test/jsmith.asc", "-p", passphrase, "-f", dump)
+	// no mounts= here: a dev server has a secret/ mount of its own
+	assertContains(t, out, "dump summary", "secrets=2 transit_keys=1", `skipped=["e2e-transit/nobackup"]`)
 	unsigned := filepath.Join(dir, "unsigned.json.asc")
 	run(t, bin, "dump", "-k", "../test/jsmith.pub", "-f", unsigned)
 
@@ -79,17 +82,28 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	unmountAll(client)
 
 	// with --verify-key an unsigned dump is refused before anything is written
-	out, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned,
+	refused, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned,
 		"--recreate-mounts", "--verify-key", "../test/jsmith.pub").CombinedOutput()
 	if err == nil {
-		t.Errorf("restoring an unsigned dump with --verify-key exited 0:\n%s", out)
+		t.Errorf("restoring an unsigned dump with --verify-key exited 0:\n%s", refused)
 	}
 	if m, _ := client.Sys().ListMounts(); m["e2e-kv1/"] != nil {
-		t.Errorf("restoring an unsigned dump with --verify-key recreated mounts:\n%s", out)
+		t.Errorf("restoring an unsigned dump with --verify-key recreated mounts:\n%s", refused)
 	}
 
-	run(t, bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--recreate-mounts",
+	// without --recreate-mounts nothing of these mounts is restored: not a success
+	missing, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump).CombinedOutput()
+	if err == nil {
+		t.Errorf("a restore that skipped missing mounts exited 0:\n%s", missing)
+	}
+	assertContains(t, string(missing), "--recreate-mounts", "restore summary", "failed=", "e2e-kv1/")
+
+	out = run(t, bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--recreate-mounts",
 		"--verify-key", "../test/jsmith.pub")
+	assertContains(t, out, "restore summary", "secrets=2 transit_keys=1")
+	if strings.Contains(out, "nobackup") {
+		t.Errorf("the dump should not list a key it has no backup of:\n%s", out)
+	}
 
 	// a zero exit is not proof the writes landed, so check what is in Vault now
 	assertJSON(t, "kv v1 secret", read(t, client, "e2e-kv1/team/app").Data,
@@ -119,13 +133,11 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	// Vault refuses to restore a transit key that already exists: restore must say so.
 	// The unsigned dump without --verify-key is how every older dump restores: it must
 	// get past decryption with a warning to reach that error.
-	out, err = exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned).CombinedOutput()
+	existing, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", unsigned).CombinedOutput()
 	if err == nil {
-		t.Errorf("second restore over the existing transit key exited 0:\n%s", out)
+		t.Errorf("second restore over the existing transit key exited 0:\n%s", existing)
 	}
-	if !strings.Contains(string(out), "already exists") {
-		t.Errorf("unsigned dump without --verify-key did not get to the restore:\n%s", out)
-	}
+	assertContains(t, string(existing), "already exists", "secrets=2 transit_keys=0", `failed=["e2e-transit/k1"]`)
 
 	unmountAll(client)
 	for name, args := range map[string][]string{
@@ -170,12 +182,22 @@ func unmountAll(client *vault.Client) {
 	}
 }
 
-func run(t *testing.T, name string, args ...string) {
+func run(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	out, err := exec.Command(name, args...).CombinedOutput()
 	t.Logf("%s %v:\n%s", name, args[0], out)
 	if err != nil {
 		t.Fatalf("%s %v: %v", name, args[0], err)
+	}
+	return string(out)
+}
+
+func assertContains(t *testing.T, out string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("output does not contain %s:\n%s", w, out)
+		}
 	}
 }
 

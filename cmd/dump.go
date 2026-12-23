@@ -32,7 +32,9 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"time"
 
 	"filippo.io/age"
@@ -68,8 +70,9 @@ func init() {
 		"gpg private key to sign the dump with, also for age (check it with restore --verify-key)")
 }
 
-func dump() []byte {
+func dump() ([]byte, summary) {
 	var dumpOut core.VaultDump
+	var sum summary
 	core.Logger.Debug("dump() called")
 
 	client, err := core.Authenticate()
@@ -100,18 +103,28 @@ func dump() []byte {
 			switch mount.Type {
 			case "kv":
 				core.Logger.Info("performing kv dump", "path", path)
-				dumpOut.Mounts = append(dumpOut.Mounts,
-					kv.DumpKvMount(client, path, mount))
+				m := kv.DumpKvMount(client, path, mount)
+				dumpOut.Mounts = append(dumpOut.Mounts, m)
+				sum.secrets += len(m.Paths)
+				sum.skipped = append(sum.skipped, m.Skipped...)
 			case "transit":
 				core.Logger.Info("performing transit key dump", "path", path)
-				dumpOut.Mounts = append(dumpOut.Mounts,
-					transit.DumpTransitMount(client, path, mount))
+				m := transit.DumpTransitMount(client, path, mount)
+				dumpOut.Mounts = append(dumpOut.Mounts, m)
+				sum.transitKeys += len(m.Paths)
+				sum.skipped = append(sum.skipped, m.Skipped...)
+			case "system", "identity", "cubbyhole", "agent_registry",
+				"ns_system", "ns_identity", "ns_cubbyhole", "ns_agent_registry":
+				// every Vault has these: as skipped mounts they would hide the real ones
+				core.Logger.Debug("built-in mount not dumped", "path", path)
 			default:
 				core.Logger.Warn("mount type not supported",
-					"mount.Type", mount.Type)
+					"path", path, "mount.Type", mount.Type)
+				sum.skipped = append(sum.skipped, path)
 			}
 		}
 	}
+	sum.mounts = len(dumpOut.Mounts)
 
 	jsonOut, err := json.Marshal(dumpOut)
 	if err != nil {
@@ -119,7 +132,7 @@ func dump() []byte {
 		os.Exit(1)
 	}
 
-	return jsonOut
+	return jsonOut, sum
 }
 
 func encryptGPG(jsonOut []byte, signer *crypto.KeyRing) (string, error) {
@@ -128,6 +141,31 @@ func encryptGPG(jsonOut []byte, signer *crypto.KeyRing) (string, error) {
 		return "", err
 	}
 	return out.GetArmored()
+}
+
+// writeFile replaces path in one step, so that a failed write (a full disk)
+// leaves the dump that was there before.
+func writeFile(path string, data []byte) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target // replace the file, not the link to it
+	}
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+		return os.WriteFile(path, data, 0600) // e.g. /dev/stdout
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // fails once renamed: fine
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func runDump() {
@@ -169,7 +207,7 @@ func runDump() {
 	if core.SignKey != "" {
 		signer = core.LoadSigningKey()
 	}
-	jsonOut := dump()
+	jsonOut, sum := dump()
 
 	core.Logger.Debug("starting encryption of json", "signed", signer != nil, "age", useAge)
 
@@ -187,7 +225,7 @@ func runDump() {
 			"keys", core.KeyFile)
 	}
 
-	wOErr := os.WriteFile(core.OutFile, []byte(output), 0600)
+	wOErr := writeFile(core.OutFile, []byte(output))
 	if wOErr != nil {
 		core.Logger.Error("failed to write output file",
 			"file", core.OutFile, "err", wOErr)
@@ -196,6 +234,7 @@ func runDump() {
 		core.Logger.Info("backup file written",
 			"file", core.OutFile)
 	}
+	sum.log("dump summary")
 
 	core.Logger.Debug("end of command")
 }

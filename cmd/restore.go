@@ -78,7 +78,7 @@ func init() {
 
 func restore(dump []byte) {
 	var dumpIn core.VaultDump
-	var failed bool
+	var sum summary
 
 	core.Logger.Debug("restore() called")
 	core.Logger.Debug("unmarshal of dump started")
@@ -129,18 +129,19 @@ func restore(dump []byte) {
 				if mErr := core.CreateMount(client, m); mErr != nil {
 					core.Logger.Error("could not recreate mount, skipping it",
 						"mount", m.Mount, "err", mErr)
-					failed = true
+					sum.failed = append(sum.failed, m.Mount)
 					continue
 				}
 			} else {
-				core.Logger.Warn("could not find mount point",
+				core.Logger.Error("could not find mount point, use --recreate-mounts to create it",
 					"mount", m.Mount)
+				sum.failed = append(sum.failed, m.Mount)
 				continue
 			}
 		}
 
 		core.Logger.Info("restoring mount point", "mount", m.Mount)
-		var rErr error
+		var failed, skipped []string
 		switch m.Type {
 		case "kv":
 			core.Logger.Debug("mount is a kv", "mount", m.Mount)
@@ -150,19 +151,24 @@ func restore(dump []byte) {
 			if target, ok := mountsList[m.Mount]; ok {
 				options = target.Options
 			}
-			rErr = kv.RestoreKvMount(client, m.Mount, options, m.Paths)
+			failed = kv.RestoreKvMount(client, m.Mount, options, m.Paths)
+			sum.secrets += len(m.Paths) - len(failed)
 		case "transit":
 			core.Logger.Debug("mount is a transit", "mount", m.Mount)
-			rErr = transit.RestoreTransitMount(client, m.Mount, m.Paths)
+			failed, skipped = transit.RestoreTransitMount(client, m.Mount, m.Paths)
+			sum.transitKeys += len(m.Paths) - len(failed) - len(skipped)
 		default:
 			core.Logger.Warn("unsupported mount type", "type", m.Type)
+			sum.skipped = append(sum.skipped, m.Mount)
+			continue
 		}
-		if rErr != nil {
-			failed = true
-		}
+		sum.mounts++
+		sum.failed = append(sum.failed, failed...)
+		sum.skipped = append(sum.skipped, skipped...)
 	}
 
-	if failed {
+	sum.log("restore summary")
+	if len(sum.failed) > 0 {
 		core.Logger.Error("restore incomplete: some mounts or secrets failed, see the errors above")
 		os.Exit(1)
 	}

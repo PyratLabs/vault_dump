@@ -1,0 +1,26 @@
+package cmd
+
+import (
+	core "github.com/PyratLabs/vault_dump/core"
+	hclog "github.com/hashicorp/go-hclog"
+)
+
+// summary is what a dump or restore did, logged at its end.
+type summary struct {
+	mounts, secrets, transitKeys int
+	skipped, failed              []string // paths of mounts, secrets and transit keys
+}
+
+func (s summary) log(msg string) {
+	level := hclog.Info
+	args := []interface{}{"mounts", s.mounts, "secrets", s.secrets, "transit_keys", s.transitKeys}
+	if len(s.skipped) > 0 {
+		level = hclog.Warn
+		args = append(args, "skipped", s.skipped)
+	}
+	if len(s.failed) > 0 {
+		level = hclog.Error
+		args = append(args, "failed", s.failed)
+	}
+	core.Logger.Log(level, msg, args...)
+}

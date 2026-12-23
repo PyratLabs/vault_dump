@@ -92,6 +92,15 @@ $ ./vault_dump \
     --passphrase="yo_r-Str0ng-Pa55-phRaSe" # Passphrase of the signing key
 ```
 
+The dump ends with a summary: how many mounts, secrets and transit keys are in
+the file, and a `skipped` list of what is not. Check that list: it has mounts of
+unsupported types, KV v2 secrets whose latest version is deleted, and transit
+keys that do not have `allow_plaintext_backup` set. Skipped items do not change
+the exit code.
+
+`--file` is only replaced once the new dump is completely written, so you need
+write access to its directory.
+
 ### Restore prerequisites
 
 To restore a dump, you will need the following:
@@ -118,6 +127,11 @@ $ ./vault_dump \
     --verify-key=backup-host.pub \ # optional: refuse dumps not signed by this key
     --recreate-mounts # attempts to re-create mounts from a dump.
 ```
+
+The restore ends with a summary too. If a mount, secret or transit key could not
+be restored it is in the `failed` list and the exit code is 1. This includes
+mounts that do not exist when `--recreate-mounts` is not used; the other mounts
+are still restored.
 
 Without `--verify-key`, a dump that is not signed (or signed by a key you did
 not pass) still restores, with a warning.

@@ -59,6 +59,7 @@ func TestDumpKvMount(t *testing.T) {
 		routes      map[string]reply
 		want        map[string]map[string]string // path -> key -> value as JSON
 		wantVersion int
+		wantSkipped []string
 	}{
 		{
 			name:    "v2 mount with a slash in its name keeps non-string values",
@@ -100,6 +101,7 @@ func TestDumpKvMount(t *testing.T) {
 			},
 			want:        map[string]map[string]string{"secret/empty": {}},
 			wantVersion: 2,
+			wantSkipped: []string{"secret/gone"},
 		},
 		{
 			name:    "v1 mount with a folder",
@@ -144,6 +146,10 @@ func TestDumpKvMount(t *testing.T) {
 				t.Errorf("version: got %d, want %d", out.Version, tt.wantVersion)
 			}
 
+			if !reflect.DeepEqual(out.Skipped, tt.wantSkipped) {
+				t.Errorf("skipped: got %v, want %v", out.Skipped, tt.wantSkipped)
+			}
+
 			got := map[string]map[string]string{}
 			for _, p := range out.Paths {
 				got[p.Path] = map[string]string{}
@@ -182,12 +188,12 @@ func TestRestoreKvMountReportsFailedV1WriteWithoutRetryUnderData(t *testing.T) {
 		"PUT /v1/kv/data/app": {204, ``}, // a v1 mount accepts any path
 	})
 
-	err := RestoreKvMount(client, "kv/", map[string]string{"version": "1"}, []core.PathDump{
+	failed := RestoreKvMount(client, "kv/", map[string]string{"version": "1"}, []core.PathDump{
 		{Path: "kv/app", Secrets: []interface{}{map[string]interface{}{"key": "pass", "value": "x"}}},
 	})
 
-	if err == nil {
-		t.Error("a failed write must be returned so restore can exit 1")
+	if !reflect.DeepEqual(failed, []string{"kv/app"}) {
+		t.Errorf("a failed write must be returned so restore can exit 1, got %v", failed)
 	}
 	if got, ok := writes.Load("/v1/kv/data/app"); ok {
 		t.Errorf("wrote a stray secret at kv/data/app: %v", got)

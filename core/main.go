@@ -53,6 +53,8 @@ type MountDump struct {
 	SealWrap              bool       `json:"seal_wrap"`
 	ExternalEntropyAccess bool       `json:"external_entropy_access"`
 	Paths                 []PathDump `json:"paths"`
+	// what could not be dumped, for the summary; not part of the file
+	Skipped []string `json:"-"`
 }
 
 // NewMountDump starts the dump of a mount with what sys/mounts reports about it.
