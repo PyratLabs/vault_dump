@@ -20,6 +20,7 @@ var (
 	EVaultToken string = os.Getenv("VAULT_TOKEN")
 
 	Debug         bool
+	DryRun        bool
 	IgnoreAddress bool
 	InFile        string
 	IsRestore     bool = false
@@ -69,6 +70,13 @@ func NewMountDump(mount string, out *vault.MountOutput) MountDump {
 		SealWrap:              out.SealWrap,
 		ExternalEntropyAccess: out.ExternalEntropyAccess,
 	}
+}
+
+// Plan counts what a restore --dry-run finds. The restore functions take one to
+// check the secrets and transit keys instead of writing them; nil means write.
+type Plan struct {
+	Create, Overwrite, Unchanged int
+	NewMount                     bool // the mount does not exist yet: nothing to compare with
 }
 
 type VaultDump struct {

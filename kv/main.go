@@ -2,6 +2,7 @@ package kv
 
 import (
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/PyratLabs/vault_dump/core"
@@ -132,7 +133,39 @@ func DumpKvMount(client *vault.Client, mount string, config *vault.MountOutput) 
 	return output
 }
 
-func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, secrets []map[string]interface{}) error {
+// planKvPath compares a secret with what is in Vault now. It logs paths only,
+// never values.
+func planKvPath(client *vault.Client, readPath string, path string, v2 bool, secret map[string]interface{}, plan *core.Plan) error {
+	var current map[string]interface{} // nil: absent, or the latest version is deleted
+	if !plan.NewMount {
+		sec, err := client.Logical().Read(readPath)
+		if err != nil {
+			core.Logger.Error("cannot read secret to compare it", "path", path, "err", err)
+			return err
+		}
+		if sec != nil {
+			current = sec.Data
+			if v2 {
+				current, _ = sec.Data["data"].(map[string]interface{})
+			}
+		}
+	}
+
+	switch {
+	case current == nil:
+		core.Logger.Info("would create secret", "path", path)
+		plan.Create++
+	case reflect.DeepEqual(current, secret):
+		core.Logger.Debug("secret is unchanged", "path", path)
+		plan.Unchanged++
+	default:
+		core.Logger.Warn("would overwrite secret with a different value", "path", path)
+		plan.Overwrite++
+	}
+	return nil
+}
+
+func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, secrets []map[string]interface{}, plan *core.Plan) error {
 	var payload = make(map[string]interface{})
 	writePath := path
 
@@ -144,6 +177,11 @@ func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, sec
 
 	if v2 {
 		writePath = v2Path(mount, path, "data")
+	}
+	if plan != nil {
+		return planKvPath(client, writePath, path, v2, payload, plan)
+	}
+	if v2 {
 		payload = map[string]interface{}{"data": payload}
 	}
 
@@ -159,19 +197,21 @@ func RestoreKvPath(client *vault.Client, mount string, path string, v2 bool, sec
 }
 
 // RestoreKvMount writes paths into a kv mount that has the given options.
-// It returns every path that failed.
-func RestoreKvMount(client *vault.Client, mount string, options map[string]string, paths []core.PathDump) (failed []string) {
+// It returns every path that failed. With a plan it only checks them.
+func RestoreKvMount(client *vault.Client, mount string, options map[string]string, paths []core.PathDump, plan *core.Plan) (failed []string) {
 	core.Logger.Debug("restoreKvMount() called")
 	var secrets []map[string]interface{}
 	v2 := isV2(options)
 
 	for _, p := range paths {
-		core.Logger.Info("restoring secret path",
-			"mount", mount, "path", p.Path)
+		if plan == nil {
+			core.Logger.Info("restoring secret path",
+				"mount", mount, "path", p.Path)
+		}
 		for _, s := range p.Secrets {
 			secrets = append(secrets, s.(map[string]interface{}))
 		}
-		if err := RestoreKvPath(client, mount, p.Path, v2, secrets); err != nil {
+		if err := RestoreKvPath(client, mount, p.Path, v2, secrets, plan); err != nil {
 			failed = append(failed, p.Path)
 		}
 

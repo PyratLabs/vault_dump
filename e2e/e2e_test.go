@@ -98,6 +98,13 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 	}
 	assertContains(t, string(missing), "--recreate-mounts", "restore summary", "failed=", "e2e-kv1/")
 
+	out = run(t, bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--recreate-mounts", "--dry-run")
+	assertContains(t, out, "would create mount: mount=e2e-kv1/", "would create secret: path=e2e/apps/db/primary",
+		"dry run summary, nothing was written", "create=3 overwrite=0 unchanged=0")
+	if m, _ := client.Sys().ListMounts(); m["e2e-kv1/"] != nil {
+		t.Errorf("a dry run recreated mounts:\n%s", out)
+	}
+
 	out = run(t, bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--recreate-mounts",
 		"--verify-key", "../test/jsmith.pub")
 	assertContains(t, out, "restore summary", "secrets=2 transit_keys=1")
@@ -130,6 +137,24 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("restored transit key decrypts to %v, want %s", got, hello)
 	}
 
+	// a dry run finds the changed secret and the transit key in the way, and changes nothing
+	write(t, client, "e2e-kv1/team/app", map[string]interface{}{"user": "newer-value"})
+	dry, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, "--dry-run", "--debug").CombinedOutput()
+	if err == nil {
+		t.Errorf("a dry run that found an existing transit key exited 0:\n%s", dry)
+	}
+	assertContains(t, string(dry), "would overwrite secret with a different value: path=e2e-kv1/team/app",
+		"create=0 overwrite=1 unchanged=1", `failed=["e2e-transit/k1"]`)
+	for _, value := range []string{"newer-value", "12345678901234567890"} {
+		if strings.Contains(string(dry), value) {
+			t.Errorf("a dry run printed the secret value %s:\n%s", value, dry)
+		}
+	}
+	assertJSON(t, "kv v1 secret after a dry run", read(t, client, "e2e-kv1/team/app").Data, `{"user":"newer-value"}`)
+	if v := read(t, client, "e2e/apps/metadata/db/primary").Data["current_version"]; v != json.Number("1") {
+		t.Errorf("a dry run wrote a new kv v2 version: %v", v)
+	}
+
 	// Vault refuses to restore a transit key that already exists: restore must say so.
 	// The unsigned dump without --verify-key is how every older dump restores: it must
 	// get past decryption with a warning to reach that error.
@@ -138,6 +163,17 @@ func TestDumpRestoreRoundTrip(t *testing.T) {
 		t.Errorf("second restore over the existing transit key exited 0:\n%s", existing)
 	}
 	assertContains(t, string(existing), "already exists", "secrets=2 transit_keys=0", `failed=["e2e-transit/k1"]`)
+
+	// a mount of another type is in the way: do not write secrets into it
+	unmountAll(client)
+	must(t, client.Sys().Mount("e2e-kv1", &vault.MountInput{Type: "transit"}))
+	for _, extra := range []string{"--dry-run", "--recreate-mounts=false"} {
+		wrong, err := exec.Command(bin, "restore", "-k", "../test/jsmith.asc", "-p", passphrase, "-f", dump, extra).CombinedOutput()
+		if err == nil {
+			t.Errorf("restoring kv secrets into a transit mount exited 0:\n%s", wrong)
+		}
+		assertContains(t, string(wrong), "mount has another type", `"e2e-kv1/"`)
+	}
 
 	unmountAll(client)
 	for name, args := range map[string][]string{

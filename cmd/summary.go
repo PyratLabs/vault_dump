@@ -8,12 +8,20 @@ import (
 // summary is what a dump or restore did, logged at its end.
 type summary struct {
 	mounts, secrets, transitKeys int
-	skipped, failed              []string // paths of mounts, secrets and transit keys
+	skipped, failed              []string   // paths of mounts, secrets and transit keys
+	plan                         *core.Plan // only for a dry run
 }
 
 func (s summary) log(msg string) {
 	level := hclog.Info
 	args := []interface{}{"mounts", s.mounts, "secrets", s.secrets, "transit_keys", s.transitKeys}
+	if s.plan != nil {
+		args = []interface{}{"mounts", s.mounts, "create", s.plan.Create,
+			"overwrite", s.plan.Overwrite, "unchanged", s.plan.Unchanged}
+		if s.plan.Overwrite > 0 {
+			level = hclog.Warn
+		}
+	}
 	if len(s.skipped) > 0 {
 		level = hclog.Warn
 		args = append(args, "skipped", s.skipped)

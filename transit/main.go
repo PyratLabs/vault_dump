@@ -102,7 +102,7 @@ func DumpTransitMount(client *vault.Client, mount string, config *vault.MountOut
 	return output
 }
 
-func RestoreTransitKeys(client *vault.Client, mount string, path string, key map[string]interface{}) error {
+func RestoreTransitKeys(client *vault.Client, mount string, path string, key map[string]interface{}, plan *core.Plan) error {
 	var payload = make(map[string]interface{})
 	var keyPath string
 
@@ -115,10 +115,26 @@ func RestoreTransitKeys(client *vault.Client, mount string, path string, key map
 
 	// Vault answers a restore over an existing key with a 500, which the
 	// client would retry for seconds, so check first
-	if existing, err := client.Logical().Read(fmt.Sprintf("%skeys/%s", mount, path)); err == nil && existing != nil {
-		err := fmt.Errorf("transit key %s%s already exists, not overwriting it", mount, path)
-		core.Logger.Error("failed to restore transit key", "path", keyPath, "err", err)
-		return err
+	if plan == nil || !plan.NewMount {
+		existing, err := client.Logical().Read(fmt.Sprintf("%skeys/%s", mount, path))
+		if err == nil && existing != nil {
+			err := fmt.Errorf("transit key %s%s already exists, not overwriting it", mount, path)
+			if plan != nil {
+				core.Logger.Error("transit key already exists, restore would fail", "path", mount+path)
+			} else {
+				core.Logger.Error("failed to restore transit key", "path", keyPath, "err", err)
+			}
+			return err
+		}
+		if plan != nil && err != nil { // a restore needs no read access, so it still tries
+			core.Logger.Error("cannot read transit key to check it", "path", mount+path, "err", err)
+			return err
+		}
+	}
+	if plan != nil {
+		core.Logger.Info("would create transit key", "path", mount+path)
+		plan.Create++
+		return nil
 	}
 
 	_, wErr := client.Logical().Write(keyPath, payload)
@@ -132,8 +148,9 @@ func RestoreTransitKeys(client *vault.Client, mount string, path string, key map
 }
 
 // RestoreTransitMount returns every key that failed, and every key the dump
-// lists without a backup of it, as dumps made up to v0.5.0 do.
-func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDump) (failed, skipped []string) {
+// lists without a backup of it, as dumps made up to v0.5.0 do. With a plan it
+// only checks them.
+func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDump, plan *core.Plan) (failed, skipped []string) {
 	core.Logger.Debug("restoreTransitMount() called")
 	var secret map[string]interface{}
 
@@ -144,11 +161,13 @@ func RestoreTransitMount(client *vault.Client, mount string, paths []core.PathDu
 			skipped = append(skipped, mount+p.Path)
 			continue
 		}
-		core.Logger.Info("restoring secret path",
-			"mount", mount, "path", p.Path)
+		if plan == nil {
+			core.Logger.Info("restoring secret path",
+				"mount", mount, "path", p.Path)
+		}
 		for _, s := range p.Secrets {
 			secret = s.(map[string]interface{})
-			if err := RestoreTransitKeys(client, mount, p.Path, secret); err != nil {
+			if err := RestoreTransitKeys(client, mount, p.Path, secret, plan); err != nil {
 				failed = append(failed, mount+p.Path)
 			}
 		}
