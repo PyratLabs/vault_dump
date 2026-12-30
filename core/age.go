@@ -90,6 +90,11 @@ func LoadAgeRecipients() ([]age.Recipient, error) {
 	if _, err := age.Encrypt(io.Discard, to...); err != nil {
 		return nil, err
 	}
+	// that check also refuses a mix with post-quantum keys, so the first tells for all
+	if _, ok := to[0].(*age.X25519Recipient); ok {
+		Logger.Warn("age keys are not post-quantum: a quantum computer may one day decrypt this dump, "+
+			"create new keys with age-keygen -pq", "keys", KeyFile)
+	}
 	return to, nil
 }
 
