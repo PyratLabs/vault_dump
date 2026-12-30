@@ -3,7 +3,7 @@ module github.com/PyratLabs/vault_dump
 go 1.27.5
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/ProtonMail/gopenpgp/v2 v2.11.1
 	github.com/hashicorp/go-hclog v1.6.3
