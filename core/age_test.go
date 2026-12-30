@@ -10,6 +10,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
+	"github.com/hashicorp/go-hclog"
 )
 
 const ageDump = `{"address":"a<b","n":12345678901234567890,"s":"- x \r\n-----BEGIN PGP SIGNATURE-----é "}`
@@ -291,5 +292,32 @@ func TestGpgVerifiesSignedDump(t *testing.T) {
 	}
 	if got, msg, err := gpg(string(signed), "--decrypt"); err != nil || got != dump {
 		t.Errorf("gpg --decrypt does not give the dump back: %v\n%s", err, msg)
+	}
+}
+
+func TestAgeWarnsAboutOldKeys(t *testing.T) {
+	secret, public, pqSecret, pqPublic := ageKeys(t)
+	old := Logger
+	t.Cleanup(func() { Logger = old })
+	for _, tt := range []struct {
+		name, key string
+		want      bool
+	}{
+		{"ordinary public key", public, true},
+		{"ordinary private key", secret, true},
+		{"post-quantum public key", pqPublic, false},
+		{"post-quantum private key", pqSecret, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var log strings.Builder
+			Logger = hclog.New(&hclog.LoggerOptions{Output: &log})
+			useKeys(t, "", tt.key)
+			if _, err := LoadAgeRecipients(); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(log.String(), "not post-quantum"); got != tt.want {
+				t.Errorf("warned: %v, want %v; log: %q", got, tt.want, log.String())
+			}
+		})
 	}
 }

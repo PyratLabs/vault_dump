@@ -418,6 +418,7 @@ age -d -i backup.key dump.json.age | gpg --verify
 ```
 
   - One dump cannot mix GPG and age keys, or post-quantum and other age keys.
+  - `dump` warns if the age keys are not post-quantum. The dump is still made.
   - The post-quantum protection covers the encryption, not the GPG signature.
   - SSH keys and age plugins are not supported.
 
